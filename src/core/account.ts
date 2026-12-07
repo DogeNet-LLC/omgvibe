@@ -30,8 +30,13 @@ export type KeyCheck =
 interface MeResponse {
   user_id?: number;
   rpm?: number;
+  /** Total ever topped up, in USD. */
+  recharge_total_usd?: number;
+  /** The same total in whole yuan, rounded down; kept by the gateway only for older clients. */
   recharge_total_cny?: number;
 }
+
+const toppedUp = (me: MeResponse): boolean => (me.recharge_total_usd ?? me.recharge_total_cny ?? 0) > 0;
 
 interface ErrorBody {
   error?: { code?: string; message?: string; type?: string };
@@ -60,7 +65,7 @@ export async function checkKey(endpoint: string, apiKey: string, env: NodeJS.Pro
     if (me && typeof me.user_id === 'number') {
       return {
         ok: true,
-        account: { userId: me.user_id, rpm: me.rpm ?? 0, toppedUp: (me.recharge_total_cny ?? 0) > 0 },
+        account: { userId: me.user_id, rpm: me.rpm ?? 0, toppedUp: toppedUp(me) },
       };
     }
     return { ok: false, reason: 'unreachable', message: `${endpoint}/v1/me returned an unexpected body.` };

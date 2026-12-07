@@ -29,6 +29,8 @@ export interface MockGatewayOptions {
   apiKey?: string;
   /** Set to make `/v1/me` report an account that has never topped up. */
   neverToppedUp?: boolean;
+  /** Replaces the top-up totals `/v1/me` reports. */
+  me?: { recharge_total_usd?: number; recharge_total_cny?: number };
   /** Extra latency added to every response, in ms. */
   delayMs?: number;
   /** Replace the model list. */
@@ -270,7 +272,12 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
           if (!authorized(request)) {
             json(response, 401, openAiError('invalid_api_key', 'Invalid API key. Copy a key from https://www.ohmygpt.com/keys.', 'authentication_error'));
           } else {
-            json(response, 200, { user_id: 4242, rpm: 1000, recharge_band: 'vip', recharge_total_cny: options.neverToppedUp ? 0 : 50 });
+            json(response, 200, {
+              user_id: 4242,
+              rpm: 1000,
+              recharge_band: 'vip',
+              ...(options.me ?? { recharge_total_usd: options.neverToppedUp ? 0 : 7, recharge_total_cny: options.neverToppedUp ? 0 : 50 }),
+            });
           }
         } else if (MODEL_PATHS.has(url.pathname) && request.method === 'POST') {
           if (!authorized(request)) {
