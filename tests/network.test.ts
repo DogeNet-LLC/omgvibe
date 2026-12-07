@@ -71,6 +71,16 @@ describe('account', () => {
     await fresh.close();
   });
 
+  it('reads the top-up total in USD, and in yuan from a gateway that only sends that', async () => {
+    // Under a yuan, the whole-yuan total rounds down to 0; the USD total does not.
+    const small = await startMockGateway({ me: { recharge_total_usd: 0.1, recharge_total_cny: 0 } });
+    await expect(checkKey(small.url, MOCK_KEY)).resolves.toMatchObject({ ok: true, account: { toppedUp: true } });
+    await small.close();
+    const older = await startMockGateway({ me: { recharge_total_cny: 50 } });
+    await expect(checkKey(older.url, MOCK_KEY)).resolves.toMatchObject({ ok: true, account: { toppedUp: true } });
+    await older.close();
+  });
+
   it('cleans pasted keys and never shows a whole one', () => {
     expect(cleanKey('  "Bearer sk-abc123"\n')).toBe('sk-abc123');
     expect(keyProblem('')).toBe('empty');
