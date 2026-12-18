@@ -1,13 +1,13 @@
 import { MODELS_URL } from '../core/account';
-import { byStrength, formatModelPrice, formatTokens, isAgentModel, type Model } from '../core/catalog';
-import { formatAge, type Options, resolveEndpointFor, tryLoadCatalog } from '../core/session';
+import { byStrength, formatModelPrice, formatTokens, isAgentModel, type Model, modelPrices, type Protocol } from '../core/catalog';
+import { formatAge, type Options, type ResolvedEndpoint, resolveEndpointFor, tryLoadCatalog } from '../core/session';
 import { loadConfig } from '../core/store';
 import { CliError, dim, note, table } from '../core/ui';
 import { t } from '../i18n';
 
-/** Every search term must appear in the model's ID or name. */
+/** Every search term must appear in the model's ID, aliases or name. */
 function matches(model: Model, terms: readonly string[]): boolean {
-  const haystack = `${model.id} ${model.name}`.toLowerCase();
+  const haystack = `${model.id} ${model.name} ${model.aliases.join(' ')}`.toLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
 
@@ -20,20 +20,23 @@ export async function modelsCommand(
   args: readonly string[],
   options: Options,
   env: NodeJS.ProcessEnv = process.env,
+  preflight?: ResolvedEndpoint,
 ): Promise<void> {
   const config = await loadConfig(env);
-  const { endpoint } = await resolveEndpointFor(options, config, env);
-  const catalog = await tryLoadCatalog(endpoint.url, env, options.refresh);
+  const { endpoint } = preflight ?? await resolveEndpointFor(options, config, env);
+  const catalog = await tryLoadCatalog(endpoint, env, options.refresh);
   if (!catalog) throw new CliError(t().modelsLoadFailed(endpoint.url), [t().doctorHintNetwork]);
   if (catalog.stale) note.warn(t().modelsStale(formatAge(catalog.fetchedAt)));
 
   const terms = args.flatMap((arg) => arg.toLowerCase().split(/\s+/)).filter(Boolean);
-  // Every chat model accepts all three protocols, so one protocol stands in for "usable by an agent".
-  const pool = options.all ? catalog.models : catalog.models.filter((model) => isAgentModel(model, 'openai-completions'));
+  const protocols: Protocol[] = ['openai-completions', 'openai-responses', 'anthropic-messages'];
+  const pool = options.all ? catalog.models : catalog.models.filter((model) => protocols.some((p) => isAgentModel(model, p)));
   const shown = pool.filter((model) => matches(model, terms)).sort(byStrength);
 
+  const now = Date.now();
   if (options.json) {
-    process.stdout.write(`${JSON.stringify(shown, null, 2)}\n`);
+    const rows = shown.map((model) => ({ ...model, ...modelPrices(model, now), priceRules: undefined }));
+    process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
     return;
   }
   if (shown.length === 0) {
@@ -42,12 +45,15 @@ export async function modelsCommand(
     return;
   }
 
-  const rows = shown.map((model) => [
-    model.id,
-    model.context > 0 ? formatTokens(model.context) : '',
-    model.maxOutput ? formatTokens(model.maxOutput) : '',
-    formatModelPrice(model),
-    model.score !== undefined ? model.score.toFixed(1) : '',
+  const rows = shown.flatMap((model) => [
+    [
+      model.id,
+      model.context > 0 ? formatTokens(model.context) : '',
+      model.maxOutput ? formatTokens(model.maxOutput) : '',
+      formatModelPrice(model, now),
+      model.score !== undefined ? model.score.toFixed(1) : '',
+    ],
+    ...model.aliases.map((alias) => [`  ↳ ${alias}`]),
   ]);
   process.stdout.write(
     `${table(

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- **Rolling model aliases.** Reads `aliases` from `GET /v1/models` (catalog cache schema 3), resolves aliases to canonical metadata without rewriting the alias ID, preserves provider-qualified IDs (`provider:model`), and stops rewriting gateway bare aliases such as `deepseek-chat` into legacy models.
+- **Updated default models.** opencode, Kilo Code, Qwen Code, Pi and CodeWhale now default to the rolling alias `deepseek/deepseek-flash` (currently `deepseek/deepseek-v4.1-flash-1214`); Claude Code keeps its native default when launched without `--model` and recommends `deepseek/deepseek-flash` in pickers and `setup`; Codex now defaults to `openai/gpt-6.3-astra` with `model_reasoning_effort = "low"` (honouring explicit `-c model_reasoning_effort=...` overrides, falling back to `openai/gpt-6.1-terra`). A one-time migration moves saved `deepseek/deepseek-v4.1-flash-1017` defaults onto `deepseek/deepseek-flash`, and the interactive hub no longer pins an untouched default.
+- **OhMyGPT Vela integration & onboarding.** `ov login` automatically detects a reachable local Vela proxy (`http://127.0.0.1:22333` or `omgvela status --json`) and sets it as the default endpoint, or offers to install Vela as a background service (`npx omgvela@latest service install`) during interactive onboarding. When Vela is the active endpoint, every launch verifies live service and upstream connectivity and automatically measures all six regional endpoints to fall back to the fastest route if Vela is stopped or unreachable. Added `ov endpoint vela`, Vela diagnostics in `ov status` and `ov doctor`, loopback proxy bypass in HTTP requests and child `NO_PROXY`, and strict `5xx` / `X-Omgvela-Error` reachability checks.
+- **More accurate catalog pricing, capabilities and diagnostics.** Checks `providers[].pricing` for hosted `web_search` support, evaluates time-window / weekday / exclusion-range / input-threshold pricing conditions at display time, scopes catalog cache across OhMyGPT endpoints vs custom gateways, preserves `lifecycle.successor`, fixes `claudecode/claude-*` context window handling and Codex `setup` window parity, and reports gateway `error.code`-specific hints in `ov doctor`.
+
 ## 1.1.1
 
 - **Top-up check reads US dollars.** Whether an account has ever topped up, which decides the "top up first" warning after `ov login`, now comes from the total in US dollars that `GET /v1/me` reports. The total in yuan, which the gateway keeps only for older clients and rounds down to whole yuan, is read only when the dollar total is missing.

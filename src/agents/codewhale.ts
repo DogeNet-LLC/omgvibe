@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { KEY_ENV } from '../core/account';
+import { DEFAULT_FLASH_MODEL } from '../core/catalog';
 import { applyOps, type EditOp } from '../core/edits';
 import type { TomlValue } from '../core/toml-edit';
 import type { AgentDefinition, LaunchInput, SetupInput } from './types';
@@ -48,7 +49,7 @@ export const codewhale: AgentDefinition = {
     },
   ],
   modelRequired: true,
-  preferredModels: ['deepseek/deepseek-v4.1-flash-1017'],
+  preferredModels: [DEFAULT_FLASH_MODEL],
 
   async launch(input) {
     const userConfig = configPath(input.home, input.env);

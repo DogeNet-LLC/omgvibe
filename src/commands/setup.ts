@@ -10,7 +10,7 @@ import {
   type ChosenModel,
   type Options,
   resolveDefaultModel,
-  resolveEndpointFor,
+  type ResolvedEndpoint,
   resolveNamedModel,
   tryLoadCatalog,
 } from '../core/session';
@@ -23,11 +23,12 @@ import {
   type RevertedFile,
   SetupError,
 } from '../core/setup-state';
-import { loadConfig, rememberModel, updateConfig } from '../core/store';
+import { rememberModel, updateConfig } from '../core/store';
 import { ask, CliError, confirm, dim, isInteractive } from '../core/ui';
+import { isVelaUrl, VELA_SERVICE_INSTALL_CMD } from '../core/vela';
 import { t } from '../i18n';
 import { pickModel } from './common';
-import { ensureKey } from './login';
+import { ensureSession } from './login';
 
 const setupCapable = (): AgentDefinition[] => AGENTS.filter((agent) => agent.setup !== undefined);
 
@@ -55,15 +56,14 @@ export async function setupCommand(
   names: readonly string[],
   options: Options,
   env: NodeJS.ProcessEnv = process.env,
+  preflight?: ResolvedEndpoint,
 ): Promise<void> {
   const interactive = isInteractive() && !options.yes;
   if (names.length === 0 && !interactive) throw new CliError(t().errNeedsTerminal(cmd('setup')), [cmd('setup claude')]);
   if (interactive) clack.intro(t().setupIntro);
 
-  const { key } = await ensureKey(options, env);
-  const config = await loadConfig(env);
-  const { endpoint } = await resolveEndpointFor(options, config, env);
-  const catalog = await tryLoadCatalog(endpoint.url, env);
+  const { key, endpoint, config } = await ensureSession(options, env, preflight);
+  const catalog = await tryLoadCatalog(endpoint, env);
   const state = await loadSetupState(env);
 
   let agents = resolveAgents(names);
@@ -112,6 +112,8 @@ export async function setupCommand(
     plans.push({ agent, model, edits });
   }
 
+  const vela = endpoint.id === 'vela' || isVelaUrl(endpoint.url, config);
+  if (vela) say(interactive, 'info', t().velaSetup(VELA_SERVICE_INSTALL_CMD));
   const preview = plans
     .flatMap(({ edits }) =>
       planFiles(edits).flatMap((planned) => [
@@ -131,7 +133,7 @@ export async function setupCommand(
   for (const { agent, model, edits } of plans) {
     let applied;
     try {
-      applied = await applySetup(agent.id, edits, { endpoint: endpoint.url, model: model?.id }, env);
+      applied = await applySetup(agent.id, edits, { endpoint: endpoint.url, model: model?.id, vela: vela || undefined }, env);
     } catch (error) {
       if (!(error instanceof SetupError)) throw error;
       throw new CliError(t().setupFailed(tildify(error.file, env), error.reason), [
@@ -144,7 +146,10 @@ export async function setupCommand(
     }
     if (edits.some((edit) => edit.secret)) say(interactive, 'message', dim(t().setupKeyNote));
     say(interactive, 'info', t().setupDone(agent.name));
-    if (model) await updateConfig((current) => rememberModel(current, agent.id, model.id), env);
+    await updateConfig((current) => {
+      if (model) rememberModel(current, agent.id, model.id);
+      else if (current.models) delete current.models[agent.id];
+    }, env);
   }
 
   const undo = t().setupUndoHint(cmd(agents.length === 1 ? `reset ${agents[0]!.id}` : 'reset'));

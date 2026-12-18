@@ -9,7 +9,7 @@ npm install -g omgvibe
 ov claude
 ```
 
-The first run asks for your OhMyGPT API key, measures the regional endpoints and keeps the fastest. After that the command starts the agent already connected: your key, the endpoint and the model arrive as flags and environment variables for that session, and the agent's own config files are not touched.
+First sign-in uses a running [OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) proxy if available. Otherwise omgvibe measures six regional endpoints, saves the fastest and offers to install Vela. Session launches pass the key, endpoint and model to the agent without editing its config.
 
 `ov` is the short name of `omgvibe`; both are installed and run the same program. To try it without installing anything:
 
@@ -31,7 +31,7 @@ Needs Node.js 20.12 or newer.
 | `ov models [search…]` | Lists the models you can use, with context window and price |
 | `ov status` | Shows sign-in, endpoint and installed agents |
 | `ov doctor` | Checks the key, the endpoint and all three API protocols, free of charge |
-| `ov endpoint [region\|url\|auto]` | Measures the endpoints and chooses one |
+| `ov endpoint [region\|url\|auto\|vela]` | Measures the endpoints and chooses one |
 | `ov update` | Updates omgvibe |
 
 ## Agents
@@ -60,26 +60,30 @@ ov claude -- --model opus        # after --, even --model goes to Claude Code
 
 ## Choosing a model
 
-Every chat model on OhMyGPT accepts all three protocols, so any of them works in any agent.
+`ov models` lists coding models that support at least one agent protocol. Search by ID, name or alias. The agent picker filters the results to its own protocol.
 
 ```bash
-ov models                 # all chat models, strongest first
+ov models                 # models suitable for coding agents
 ov models claude sonnet   # search
-ov codex --model zhipu/glm-5.3
+ov claude --model deepseek/deepseek-flash
 ov opencode --pick        # choose from a searchable list; the choice is remembered
 ```
 
 Model IDs come from the live catalog (`GET /v1/models`), which changes every week, so omgvibe ships no model list. A mistyped name is corrected (`claude-sonet-5-5` → `anthropic/claude-sonnet-5-5`); a version that does not exist is never swapped for one that does.
 
-With no `--model`:
+### Defaults
 
-- **Claude Code** keeps its own default and its `opus`, `sonnet` and `haiku` aliases. OhMyGPT accepts the Claude model names it sends.
-- **Codex** uses `openai/gpt-6.1-terra`; the other agents use `deepseek/deepseek-v4.1-flash-1017`. If one of these is retired, its successor from the catalog is used.
-- A model you chose with `--pick`, in the menu or in `setup` is remembered for that agent.
+- **Claude Code** keeps its native model choice and its `opus`, `sonnet` and `haiku` aliases. The picker recommends `deepseek/deepseek-flash`. Select **Let Claude Code choose** to clear a previous choice.
+- **Codex** prefers `openai/gpt-6.3-astra` with `low` reasoning effort, then `openai/gpt-6.1-terra`. Override effort with `ov codex -c 'model_reasoning_effort="high"'`.
+- **opencode, Kilo Code, Qwen Code, Pi and CodeWhale** use `deepseek/deepseek-flash`.
+
+The rolling alias follows new releases. For example, the picker can show the limits and prices of `deepseek/deepseek-v4.1-flash-1214` while sending `deepseek/deepseek-flash`. Choose the dated ID to stay on that release. The six regional endpoints and Vela share a six-hour catalog cache. Custom gateways are isolated by URL. Displayed prices follow the current pricing window.
+
+`--pick`, `setup` and changes in the menu remember a choice per agent. Accepting the untouched menu default keeps it automatic. If Claude Code remembers `deepseek/deepseek-v4.1-flash-1017`, the one-time upgrade changes it to `deepseek/deepseek-flash` so you stay on Flash. For opencode, Kilo Code, Qwen Code, Pi and CodeWhale, the upgrade clears that old override so the agent follows its default. You can select the snapshot again. Run `ov setup` again to update an agent’s own config.
 
 ## Session or setup
 
-`ov <agent>` changes nothing on disk. It is the right choice when you also use the agent with another provider, or on a machine you do not want to reconfigure.
+`ov <agent>` leaves the agent's config alone. Use it to switch providers for one session.
 
 `ov setup` is for an agent you want on OhMyGPT however it is started: a plain `claude`, the Codex desktop app, an IDE extension.
 
@@ -102,7 +106,22 @@ OHMYGPT_API_KEY=sk-... npx omgvibe claude -p "hello"     # CI, containers
 
 ## Endpoints
 
-OhMyGPT serves the same API from several regions. omgvibe measures each one on a warm connection and uses the fastest, measuring again once a week.
+### OhMyGPT Vela
+
+[OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) is a local proxy that selects a fast route to OhMyGPT. Login respects `--endpoint`, then `OHMYGPT_BASE_URL`, then a pinned endpoint. Otherwise it checks Vela first (normally `http://127.0.0.1:22333`). A healthy Vela becomes the default. If unavailable, interactive login offers background installation after verifying your key. Declining or a failed installation keeps the regional choice. If Vela is already running but cannot reach OhMyGPT, use `npx omgvela@latest doctor` to check the connection.
+
+```bash
+ov endpoint vela                     # use Vela or offer installation
+npx omgvela@latest service install   # install and start the background service
+npx omgvela@latest service start     # restart a stopped service
+npx omgvela@latest                   # run in the foreground
+```
+
+Each launch checks Vela with a keyless ping. If it cannot reach OhMyGPT, omgvibe measures all six direct routes, uses the fastest and retries Vela next time. `--endpoint vela` requires a healthy proxy for that run. `setup` writes a fixed URL, so keep Vela running for agents started independently. `ov status` and `ov doctor` flag unavailable setup URLs.
+
+### Direct regions
+
+`ov endpoint auto` turns off Vela and measures the six regions. Automatic selection refreshes weekly. Pinning a region or URL also leaves Vela mode.
 
 | Region | Base URL |
 | --- | --- |
@@ -119,7 +138,7 @@ ov endpoint cn2      # always use this one
 ov endpoint auto     # back to the fastest
 ```
 
-`--endpoint <region|url>` or `OHMYGPT_BASE_URL` sets the endpoint for one run. omgvibe's own requests go through `HTTPS_PROXY` / `HTTP_PROXY` and respect `NO_PROXY`, the same as the agents it starts, so the endpoint is measured over the route the agent will use.
+`--endpoint` overrides `OHMYGPT_BASE_URL` for one run. Remote requests respect `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`. Loopback connections bypass proxies. Local launches add loopback hosts to both `NO_PROXY` and `no_proxy`.
 
 ## Checking the connection
 
@@ -144,12 +163,18 @@ The three requests go to `ohmygpt/mock`, the free test model. `status` and `doct
 | --- | --- |
 | `-m`, `--model <id>` | Model to use |
 | `--pick` | Choose the model from a searchable list |
-| `--endpoint <region\|url>` | Endpoint for this run |
+| `--endpoint <region\|url\|vela>` | Endpoint for this run |
 | `--key <key>` | API key for this run |
 | `--lang <en\|zh\|ja>` | Language; the default follows your system locale |
 | `--install` | Install a missing agent without asking |
 | `-y`, `--yes` | Accept defaults and never prompt |
 | `--json` | Machine-readable output for `models`, `status`, `doctor`, `endpoint` |
+| `--all` | Include the entire catalog in `models` |
+| `--refresh` | Fetch a fresh catalog for `models` |
+| `--no-browser` | Paste the key during login without opening a browser |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Show the version |
+| `--` | Forward the remaining arguments to the agent |
 
 After an agent's name only `--model`/`-m`, `--pick`, `--endpoint`, `--key`, `--lang`, `--install` and `--yes` are omgvibe's, so `ov claude --help` shows Claude Code's help.
 
@@ -184,7 +209,7 @@ See [docs/development.md](docs/development.md). Changes are listed in [CHANGELOG
 
 ## Support
 
-- Keys and billing: <https://www.ohmygpt.com/keys>
+- [API keys](https://www.ohmygpt.com/keys) · [Billing and top-ups](https://www.ohmygpt.com/billing)
 - Documentation: <https://www.ohmygpt.com/docs>
 - Issues: <https://github.com/DogeNet-LLC/omgvibe/issues> or help@ohmygpt.com
 

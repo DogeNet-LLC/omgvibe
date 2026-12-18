@@ -35,6 +35,8 @@ export interface MockGatewayOptions {
   delayMs?: number;
   /** Replace the model list. */
   models?: unknown[];
+  ping?: { status?: number; statusCode?: number | null; message?: string; error?: string };
+  failure?: { path: string; status: number; code: string };
 }
 
 export const MOCK_KEY = 'sk-test-0123456789abcdef';
@@ -93,11 +95,25 @@ export const MOCK_MODELS: unknown[] = [
   model({ id: 'anthropic/claude-sonnet-5-5', webSearch: true, name: 'Claude Sonnet 5.5', score: 166.5, rating: 1468, input: 2.2, outputPrice: 11 }),
   model({ id: 'anthropic/claude-haiku-5-5', webSearch: true, name: 'Claude Haiku 5.5', score: 160.4, rating: 1398, input: 1.1, outputPrice: 5.5 }),
   model({ id: 'openai/gpt-5.5', webSearch: true, name: 'GPT-5.5', context: 1_050_000, score: 160.1, rating: 1466, input: 4.5, outputPrice: 27 }),
+  model({
+    id: 'openai/gpt-6.3-astra', name: 'GPT-6.3 Astra', created: 1_797_000_000,
+    extra: { providers: [{ pricing: { mode: 'flat', flat: [{ kind: 'web_search', price_credits: 0 }] } }] },
+  }),
   model({ id: 'openai/gpt-6.1-sol', webSearch: true, name: 'GPT-6.1 Sol', context: 1_050_000, score: 168.4, rating: 1445 }),
   model({ id: 'openai/gpt-6.1-terra', webSearch: true, name: 'GPT-6.1 Terra', context: 1_050_000, score: 164.2, rating: 1440 }),
   model({ id: 'zhipu/glm-5.3', name: 'GLM-5.3', context: 1_048_576, output: 131_072, score: 157.1, rating: 1475, input: 0.7, outputPrice: 2.45 }),
-  model({ id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', output: 384_000, score: 156.7, input: 0.11, outputPrice: 0.22 }),
-  model({ id: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash (1017)', output: 384_000, score: 156.5, input: 0.11, outputPrice: 0.22 }),
+  model({
+    id: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214', output: 384_000, created: 1_797_200_000,
+    extra: {
+      aliases: ['deepseek/deepseek-flash', 'deepseek/deepseek-v4.1-flash'],
+      pricing: { mode: 'flat', flat: [
+        { kind: 'text.input', price_credits: 27_500 }, { kind: 'text.output', price_credits: 55_000 },
+        { kind: 'text.input.cached', price_credits: 2_500 }, { kind: 'text.input.cache_create', price_credits: 30_000 },
+      ] },
+    },
+  }),
+  model({ id: 'deepseek/deepseek-v4.1-flash-1017', name: 'DeepSeek V4.1 Flash (1017)', output: 384_000, score: 156.5, input: 0.11, outputPrice: 0.22,
+    extra: { lifecycle: { status: 'superseded', successor: 'deepseek/deepseek-v4.1-flash-1214' } } }),
   // Scheduled for retirement, with a successor.
   model({
     id: 'anthropic/claude-sonnet-4-5',
@@ -264,8 +280,13 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
       requests.push({ method: request.method ?? 'GET', path: url.pathname, headers: request.headers, body });
 
       const reply = (): void => {
-        if (url.pathname === '/api/v1/ping') {
-          json(response, 200, { statusCode: 200, message: 'pong' });
+        const { ping, failure } = options;
+        if (failure?.path === url.pathname) {
+          json(response, failure.status, openAiError(failure.code, 'Request failed', 'error'));
+        } else if (url.pathname === '/api/v1/ping') {
+          const status = ping?.status ?? 200;
+          const headers: Record<string, string> = ping?.error === undefined ? {} : { 'X-Omgvela-Error': ping.error };
+          json(response, status, { statusCode: ping?.statusCode === null ? undefined : ping?.statusCode ?? status, message: ping?.message ?? 'pong' }, headers);
         } else if (url.pathname === '/v1/models' && request.method === 'GET') {
           json(response, 200, { object: 'list', data: options.models ?? MOCK_MODELS });
         } else if (url.pathname === '/v1/me') {
@@ -299,7 +320,13 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
   const { port } = server.address() as AddressInfo;
 
   return {

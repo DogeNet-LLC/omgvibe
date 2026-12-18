@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { KEY_ENV } from '../core/account';
-import type { Model } from '../core/catalog';
+import { DEFAULT_FLASH_MODEL, type Model, modelPrices } from '../core/catalog';
 import type { AgentDefinition, LaunchInput, SetupInput } from './types';
 
 /**
@@ -30,6 +30,7 @@ interface PiModel {
 }
 
 function piModel(model: Model): PiModel {
+  const prices = modelPrices(model);
   return {
     id: model.id,
     name: model.name,
@@ -37,7 +38,12 @@ function piModel(model: Model): PiModel {
     reasoning: false,
     input: model.inputModalities.includes('image') ? ['text', 'image'] : ['text'],
     // USD per million tokens, the unit Pi shows session cost in.
-    cost: { input: model.inputPrice ?? 0, output: model.outputPrice ?? 0, cacheRead: 0, cacheWrite: 0 },
+    cost: {
+      input: prices.inputPrice ?? 0,
+      output: prices.outputPrice ?? 0,
+      cacheRead: prices.cacheReadPrice ?? 0,
+      cacheWrite: prices.cacheWritePrice ?? 0,
+    },
     contextWindow: model.context,
     maxTokens: Math.min(model.maxOutput ?? 32_768, model.context || 32_768),
   };
@@ -48,7 +54,7 @@ function providerConfig(input: Pick<LaunchInput, 'endpoint' | 'attribution' | 'm
   if (input.model && !listed.some((model) => model.id === input.model!.id)) {
     listed.unshift(
       input.model.entry
-        ? piModel(input.model.entry)
+        ? { ...piModel(input.model.entry), id: input.model.id }
         : {
             id: input.model.id,
             name: input.model.id,
@@ -91,7 +97,7 @@ export const pi: AgentDefinition = {
     },
   ],
   modelRequired: true,
-  preferredModels: ['deepseek/deepseek-v4.1-flash-1017'],
+  preferredModels: [DEFAULT_FLASH_MODEL],
 
   async launch(input) {
     // `$NAME` in a provider's apiKey is read from the environment by Pi, so the file holds no secret.

@@ -51,12 +51,13 @@ export function findExecutable(
   names: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   extraDirs: readonly string[] = [],
+  includeFallbacks = true,
 ): string | null {
   const pathDirs = (env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean);
   const extensions = isWindows
     ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((extension) => extension.toLowerCase())
     : [''];
-  const dirs = [...pathDirs, ...extraDirs, ...fallbackDirs(env)];
+  const dirs = [...pathDirs, ...extraDirs, ...(includeFallbacks ? fallbackDirs(env) : [])];
   for (const name of names) {
     for (const dir of dirs) {
       for (const extension of extensions) {

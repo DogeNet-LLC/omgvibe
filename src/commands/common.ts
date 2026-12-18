@@ -39,8 +39,8 @@ export function modelHint(model: Model): string {
 const NATIVE = '\u0000native';
 
 /**
- * A searchable model picker for one agent. Models used recently come first,
- * then the default, then the rest strongest first. Resolves to `undefined`
+ * A searchable model picker for one agent. Lead with the default or recommendation,
+ * then recents, then the rest strongest first. Resolves to `undefined`
  * when the user leaves the choice to the agent.
  */
 export async function pickModel(
@@ -51,26 +51,28 @@ export async function pickModel(
 ): Promise<ChosenModel | undefined> {
   const models = agentModels(catalog.models, agent.protocol);
   const fallback = pickDefaultModel(catalog.models, agent.protocol, agent.preferredModels);
-  const recents = (config.recentModels ?? []).flatMap((id) => models.find((model) => model.id === id) ?? []);
-  const lead = [...recents, ...(fallback ? [fallback] : [])];
-  const ordered = [...lead, ...models].filter((model, index, all) => all.findIndex((other) => other.id === model.id) === index);
-
-  const tag = (model: Model): string =>
-    model.id === fallback?.id ? t().modelPickDefault : recents.includes(model) ? t().modelPickRecent : '';
-
-  const options = ordered.map((model) => ({
-    value: model.id,
-    label: model.id,
-    hint: [modelHint(model), tag(model)].filter(Boolean).join('  '),
-  }));
+  const recents = config.recentModels ?? [];
+  const names = new Map<string, Model>();
+  for (const model of models) names.set(model.id, model);
+  for (const model of models) {
+    for (const alias of model.aliases) if (!names.has(alias)) names.set(alias, model);
+  }
+  const lead = [fallback?.id, ...agent.preferredModels, ...recents];
+  const ordered = [...new Set([...lead, ...names.keys()])].filter((id): id is string => !!id && names.has(id));
+  const options = ordered.map((id) => {
+    const tag = id === fallback?.id
+      ? (agent.modelRequired ? t().modelPickDefault : t().recommended)
+      : recents.includes(id) ? t().modelPickRecent : '';
+    return { value: id, label: id, hint: [modelHint(names.get(id)!), tag].filter(Boolean).join('  ') };
+  });
   if (!agent.modelRequired) options.unshift({ value: NATIVE, label: t().modelPickKeepNative(agent.name), hint: '' });
 
   const initial =
-    current && ordered.some((model) => model.id === current)
+    current && names.has(current)
       ? current
       : !agent.modelRequired
         ? NATIVE
-        : (fallback?.id ?? ordered[0]?.id);
+        : (fallback?.id ?? ordered[0]);
 
   const picked = await ask(
     clack.autocomplete<string>({
@@ -86,7 +88,7 @@ export async function pickModel(
     }),
   );
   if (picked === NATIVE) return undefined;
-  const entry = models.find((model) => model.id === picked);
+  const entry = names.get(picked);
   return { id: picked, entry };
 }
 

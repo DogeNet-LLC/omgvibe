@@ -2,10 +2,13 @@ import { BILLING_URL, checkKey, KEYS_URL } from '../core/account';
 import { fetchCatalog, MOCK_MODEL, type Protocol } from '../core/catalog';
 import { probeEndpoint } from '../core/endpoints';
 import { HttpError, httpRequest, parseJson } from '../core/http';
-import { endpointLabel, type Options, requireKey, resolveEndpointFor } from '../core/session';
+import { endpointLabel, type Options, type ResolvedEndpoint, requireKey, resolveEndpointFor } from '../core/session';
+import { loadSetupState } from '../core/setup-state';
 import { loadConfig } from '../core/store';
 import { bold, CliError, dim, displayWidth, green, padEnd, red } from '../core/ui';
+import { needsVelaDoctor } from '../core/vela';
 import { t } from '../i18n';
+import { velaDiagnostics } from './vela';
 
 interface Check {
   name: string;
@@ -34,9 +37,29 @@ const PROTOCOL_CALLS: Array<{ protocol: Protocol; path: string; headers?: Record
   },
 ];
 
-function failureHint(status: number): string | undefined {
+function failureHint(status: number, code?: string): string | undefined {
+  switch (code) {
+    case 'invalid_api_key':
+    case 'api_key_expired':
+    case 'api_key_disabled':
+      return t().doctorHintKey(KEYS_URL);
+    case 'insufficient_credits':
+      return t().doctorHintTopUp(BILLING_URL);
+    case 'api_key_spend_limit_exceeded':
+      return t().doctorHintLimit(KEYS_URL);
+    case 'model_not_allowed':
+    case 'provider_not_allowed':
+      return t().doctorHintAccess(KEYS_URL);
+    case 'account_suspended':
+      return t().doctorHintSuspended;
+    case 'rate_limit_exceeded':
+      return t().doctorHintRate;
+  }
   if (status === 401) return t().doctorHintKey(KEYS_URL);
-  if (status === 402 || status === 403) return t().doctorHintTopUp(BILLING_URL);
+  if (status === 402) return t().doctorHintTopUp(BILLING_URL);
+  if (status === 403) return t().doctorHintAccess(KEYS_URL);
+  if (status === 429) return t().doctorHintRate;
+  if (status >= 500) return t().doctorHintNetwork;
   return undefined;
 }
 
@@ -56,8 +79,9 @@ async function protocolCheck(
       env,
     });
     if (response.status === 200) return { name, ok: true, detail: t().doctorProtocolOk(Math.round(response.elapsedMs)) };
-    const message = parseJson<ErrorBody>(response)?.error?.message ?? response.body.slice(0, 160);
-    return { name, ok: false, detail: t().doctorHttp(response.status, message), hint: failureHint(response.status) };
+    const error = parseJson<ErrorBody>(response)?.error;
+    const message = error?.message ?? response.body.slice(0, 160);
+    return { name, ok: false, detail: t().doctorHttp(response.status, message), hint: failureHint(response.status, error?.code) };
   } catch (error) {
     const detail = error instanceof HttpError ? error.message : String(error);
     return { name, ok: false, detail, hint: t().doctorHintNetwork };
@@ -69,10 +93,17 @@ async function protocolCheck(
  * endpoint, the model list, and one real request through each protocol. The
  * requests go to the free test model, so running it costs nothing.
  */
-export async function doctorCommand(options: Options, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function doctorCommand(
+  options: Options,
+  env: NodeJS.ProcessEnv = process.env,
+  preflight?: ResolvedEndpoint,
+): Promise<void> {
   const config = await loadConfig(env);
   const { key } = requireKey(options, config, env);
-  const { endpoint } = await resolveEndpointFor(options, config, env);
+  const resolved = preflight ?? await resolveEndpointFor(options, config, env);
+  const { endpoint } = resolved;
+  const state = await loadSetupState(env);
+  const vela = await velaDiagnostics(config, resolved, state, env);
   if (!options.json) process.stdout.write(`${bold(t().doctorIntro)}  ${dim(`${endpointLabel(endpoint)}  ${endpoint.url}`)}\n`);
 
   const checks: Check[] = [];
@@ -86,6 +117,20 @@ export async function doctorCommand(options: Options, env: NodeJS.ProcessEnv = p
     process.stdout.write(`  ${check.ok ? green('✓') : red('✗')} ${padEnd(check.name, nameWidth)}  ${check.ok ? dim(check.detail) : check.detail}\n`);
     if (!check.ok && check.hint) process.stdout.write(`    ${dim(check.hint)}\n`);
   };
+
+  if (vela.check) {
+    const { available, url } = vela.check;
+    const unhealthy = needsVelaDoctor(vela.check);
+    report({
+      name: 'Vela',
+      ok: available,
+      detail: available ? `${t().velaRunning}  ${url}` : unhealthy ? t().velaNoUpstream(url) : t().velaUnavailable(url),
+      hint: available || unhealthy ? undefined : t().velaStart,
+    });
+  }
+  for (const id of vela.stopped) {
+    report({ name: id, ok: false, detail: t().velaSetupStopped(state.agents[id]!.endpoint), hint: t().velaStart });
+  }
 
   const probe = await probeEndpoint(endpoint, { env });
   report(
@@ -101,8 +146,10 @@ export async function doctorCommand(options: Options, env: NodeJS.ProcessEnv = p
       : {
           name: t().doctorKey,
           ok: false,
-          detail: keyCheck.reason === 'throttled' ? t().loginThrottled : keyCheck.message,
-          hint: keyCheck.reason === 'rejected' ? t().doctorHintKey(KEYS_URL) : keyCheck.reason === 'unreachable' ? t().doctorHintNetwork : undefined,
+          detail: keyCheck.message,
+          hint: keyCheck.reason === 'unreachable'
+            ? t().doctorHintNetwork
+            : failureHint(keyCheck.reason === 'throttled' ? 429 : keyCheck.status, keyCheck.code),
         },
   );
 

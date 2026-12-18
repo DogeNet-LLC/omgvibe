@@ -19,6 +19,7 @@ import type { AgentDefinition, LaunchInput } from './types';
  */
 const SESSION_PROVIDER = 'omgvibe';
 const SETUP_PROVIDER = 'ohmygpt';
+const ASTRA = 'openai/gpt-6.3-astra';
 
 /** The window Codex assumes for a model it has no metadata for. */
 const CODEX_FALLBACK_WINDOW = 272_000;
@@ -52,6 +53,18 @@ function smallerWindow(model: LaunchInput['model']): number | undefined {
  */
 const lacksWebSearch = (model: LaunchInput['model']): boolean => model?.entry !== undefined && !model.entry.webSearch;
 
+function isAstra(model: LaunchInput['model']): boolean {
+  const id = model?.entry?.id ?? model?.id;
+  return id === ASTRA || id === 'gpt-6.3-astra';
+}
+
+function overridesEffort(args: readonly string[]): boolean {
+  return args.some((arg, index) => {
+    const config = arg === '-c' || arg === '--config' ? args[index + 1] : /^(?:--config=|-c=?)(.+)$/.exec(arg)?.[1];
+    return config !== undefined && /^\s*model_reasoning_effort\s*=/.test(config);
+  });
+}
+
 export const codex: AgentDefinition = {
   id: 'codex',
   name: 'Codex',
@@ -75,7 +88,7 @@ export const codex: AgentDefinition = {
   ],
   // Codex's own default model names are not catalog IDs, so one is always passed.
   modelRequired: true,
-  preferredModels: ['openai/gpt-6.1-terra'],
+  preferredModels: [ASTRA, 'openai/gpt-6.1-terra'],
 
   launch(input) {
     const overrides: Array<[string, TomlValue]> = [['model_provider', SESSION_PROVIDER]];
@@ -84,6 +97,7 @@ export const codex: AgentDefinition = {
       overrides.push([`model_providers.${SESSION_PROVIDER}.${key}`, value]);
     }
     if (input.model) overrides.push(['model', input.model.id]);
+    if (isAstra(input.model) && !overridesEffort(input.userArgs)) overrides.push(['model_reasoning_effort', 'low']);
     const window = smallerWindow(input.model);
     if (window !== undefined) overrides.push(['model_context_window', window]);
     if (lacksWebSearch(input.model)) overrides.push(['web_search', 'disabled']);
@@ -97,6 +111,7 @@ export const codex: AgentDefinition = {
   },
 
   setup(input) {
+    const window = smallerWindow(input.model);
     const file = path.join(input.home, '.codex', 'config.toml');
     return [
       {
@@ -105,6 +120,8 @@ export const codex: AgentDefinition = {
         secret: true,
         ops: [
           ...(input.model ? [{ kind: 'toml-set' as const, key: 'model', value: input.model.id }] : []),
+          ...(isAstra(input.model) ? [{ kind: 'toml-set' as const, key: 'model_reasoning_effort', value: 'low' }] : []),
+          ...(window !== undefined ? [{ kind: 'toml-set' as const, key: 'model_context_window', value: window }] : []),
           { kind: 'toml-set', key: 'model_provider', value: SETUP_PROVIDER },
           ...(lacksWebSearch(input.model) ? [{ kind: 'toml-set' as const, key: 'web_search', value: 'disabled' }] : []),
           {

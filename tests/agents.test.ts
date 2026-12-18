@@ -267,3 +267,65 @@ describe('qwen, pi and codewhale', () => {
     expect(setupEdits('codewhale', entry('zhipu/glm-5.3'))[0]!.path).toBe('/home/test/.codewhale/config.toml');
   });
 });
+
+describe('agent defaults', () => {
+  const flash = { ...entry('deepseek/deepseek-v4.1-flash-1214'), id: 'deepseek/deepseek-flash' };
+  const astra = entry('openai/gpt-6.3-astra');
+
+  it('offers rolling Flash for every non-Codex adapter and leaves Claude native', () => {
+    for (const agent of AGENTS) {
+      expect(agent.preferredModels).toEqual(agent.id === 'codex' ? [astra.id, 'openai/gpt-6.1-terra'] : [flash.id]);
+      expect(agent.modelRequired).toBe(agent.id !== 'claude');
+    }
+  });
+
+  it('sets the real context for claudecode models', async () => {
+    const model = { ...flash, id: 'claudecode/claude-custom' };
+    expect((await launch('claude', { model })).plan.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1000000');
+  });
+
+  it('applies low effort on Astra unless the user supplied an override', async () => {
+    const low = 'model_reasoning_effort="low"';
+    expect((await launch('codex', { model: astra })).plan.args).toContain(low);
+    for (const userArgs of [['-c', 'model_reasoning_effort="high"'], ['--config', 'model_reasoning_effort = "medium"'],
+      ['--config=model_reasoning_effort="xhigh"'], ['-cmodel_reasoning_effort="high"']]) {
+      const { plan } = await launch('codex', { model: astra, userArgs });
+      expect(plan.args).not.toContain(low);
+      expect(plan.args.slice(-userArgs.length)).toEqual(userArgs);
+    }
+    expect(setupEdits('codex', astra)[0]!.ops).toContainEqual({ kind: 'toml-set', key: 'model_reasoning_effort', value: 'low' });
+    const small = { ...flash, entry: { ...flash.entry, context: 128_000 } };
+    expect(setupEdits('codex', small)[0]!.ops).toContainEqual({ kind: 'toml-set', key: 'model_context_window', value: 128_000 });
+  });
+
+  it('applies Astra effort to aliases, qualified IDs and the bare offline name', async () => {
+    for (const model of [{ ...astra, id: 'openai/latest' }, { ...astra, id: 'openai:' + astra.id }, { id: 'gpt-6.3-astra' }]) {
+      const { plan } = await launch('codex', { model });
+      expect(plan.args).toContain('model_reasoning_effort="low"');
+      expect(plan.args).toContain(`model="${model.id}"`);
+      expect(setupEdits('codex', model)[0]!.ops).toContainEqual({ kind: 'toml-set', key: 'model_reasoning_effort', value: 'low' });
+    }
+  });
+
+  it('registers aliases with real limits for both opencode flavors', async () => {
+    for (const id of ['kilo', 'opencode']) {
+      const { plan } = await launch(id, { model: flash });
+      const settings = JSON.parse(plan.env[id.toUpperCase() + '_CONFIG_CONTENT']!);
+      const persisted = JSON.parse(applyOps('json', null, setupEdits(id, flash)[0]!.ops).text);
+      for (const config of [settings, persisted]) {
+        expect(config.provider.ohmygpt.models[flash.id].limit).toEqual({ context: 1_000_000, output: 384_000 });
+        expect(config.model).toBe('ohmygpt/' + flash.id);
+      }
+    }
+  });
+
+  it('gives Pi a distinct registration for the rolling ID with canonical costs and limits', async () => {
+    const config = JSON.parse(applyOps('json', null, setupEdits('pi', flash)[0]!.ops).text);
+    expect(config.providers.ohmygpt.models[0]).toMatchObject({
+      id: flash.id, contextWindow: 1_000_000, maxTokens: 384_000,
+      cost: { input: 0.11, output: 0.22, cacheRead: 0.01, cacheWrite: 0.12 },
+    });
+    const { files } = await launch('pi', { model: flash });
+    expect(files['ohmygpt-provider.ts']).toContain(`"id": "${flash.id}"`);
+  });
+});

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { KEY_ENV } from '../core/account';
+import { DEFAULT_FLASH_MODEL } from '../core/catalog';
 import type { AgentDefinition, LaunchInput, SetupInput } from './types';
 
 /**
@@ -41,8 +42,7 @@ function gatewayEnv(input: Pick<LaunchInput, 'endpoint' | 'apiKey' | 'model' | '
   const model = input.model;
   if (model) {
     env.ANTHROPIC_MODEL = model.id;
-    // Claude Code recognises any ID that contains a Claude model name, `anthropic/claude-…` included.
-    const isClaude = /(^|\/)claude-/.test(model.id);
+    const isClaude = /^(?:anthropic\/)?claude-/.test(model.id);
     if (!isClaude) {
       env.ANTHROPIC_DEFAULT_OPUS_MODEL = model.id;
       env.ANTHROPIC_DEFAULT_SONNET_MODEL = model.id;
@@ -84,7 +84,7 @@ export const claude: AgentDefinition = {
     },
   ],
   modelRequired: false,
-  preferredModels: ['deepseek/deepseek-v4.1-flash-1017'],
+  preferredModels: [DEFAULT_FLASH_MODEL],
 
   async launch(input) {
     const env = gatewayEnv(input);

@@ -24,6 +24,18 @@ Every command line shown to the user goes through `cmd()` in `src/core/invocatio
 | `src/i18n/` | English is the source; `zh.ts` and `ja.ts` must have the same keys or the type check fails |
 | `tests/` | Unit tests, and end-to-end tests that run the CLI against `tests/helpers/mock-gateway.ts` |
 
+## Catalog and model choices
+
+The schema 3 catalog cache lasts six hours. Vela and the six regional endpoints share one origin. Custom gateways use their normalized URL. Preserve the request ID (`model.id`) when a rolling alias resolves to a different catalog entry (`model.entry`). Use the entry for limits and call `modelPrices` for current prices. Price windows use UTC, weekdays use Beijing time, and end bounds are exclusive.
+
+Claude Code stays native and recommends `deepseek/deepseek-flash`. That alias is the default for the other non-Codex adapters. Codex prefers `openai/gpt-6.3-astra` with `low` effort, followed by `openai/gpt-6.1-terra`. The one-time `default-flash-1017-to-rolling` migration replaces a remembered 1017 snapshot with rolling Flash for Claude Code. It clears that snapshot for the five agents that default to Flash and leaves Codex unchanged. Leave agent-owned files to `setup` and `reset`.
+
+## Vela
+
+Login checks for a healthy [Vela](https://github.com/DogeNet-LLC/omgvela) before measuring the regions unless an endpoint is fixed. Interactive installation requires confirmation and a successful unauthenticated `/api/v1/ping` before changing the default. The ping must return HTTP 200 with `{"statusCode":200,"message":"pong"}` and no `X-Omgvela-Error` header. A loopback address from the daemon’s status takes precedence over a saved port. A running daemon with no upstream needs diagnosis instead of reinstallation. Keep the Vela URL separate from the measured regional endpoint. The next launch checks Vela even after a direct fallback.
+
+For isolated tests, set `OMGVIBE_VELA_URL=off` (or `none`) to disable discovery, or set it to a local mock server URL to probe only that server. The test runner defaults to `off`. Normal discovery uses `omgvela status --json`, `OMGVELA_LISTEN`, and `settings.json` in Vela’s data directory (`OMGVELA_HOME` overrides it).
+
 ## Adding an agent
 
 Add `src/agents/<name>.ts` exporting an `AgentDefinition` and list it in `src/agents/index.ts`.
@@ -35,7 +47,7 @@ Add `src/agents/<name>.ts` exporting an `AgentDefinition` and list it in `src/ag
 
 ## Tests
 
-`npm test` needs no network and no agent CLI. The end-to-end tests start a local mock gateway and put stand-in agent executables on `PATH`.
+`npm test` needs no network and no agent CLI. `npx vitest run tests/` runs the same suite. The end-to-end tests start a local mock gateway and put stand-in agent executables on `PATH`.
 
 ### Real agents, in a VM
 

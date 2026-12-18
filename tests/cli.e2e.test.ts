@@ -31,7 +31,7 @@ const extensionAt = args.indexOf('-e');
 const read = (index) => (index === -1 ? null : fs.readFileSync(args[index + 1], 'utf8'));
 const env = {};
 for (const [name, value] of Object.entries(process.env)) {
-  if (/^(ANTHROPIC|CLAUDE|OPENAI|OPENCODE|KILO|OHMYGPT)_/.test(name)) env[name] = value;
+  if (name.toLowerCase() === 'no_proxy' || /^(ANTHROPIC|CLAUDE|OPENAI|OPENCODE|KILO|OHMYGPT)_/.test(name)) env[name] = value;
 }
 fs.writeFileSync(process.env.FAKE_AGENT_RECORD, JSON.stringify({ args, env, settings: read(settingsAt), config: read(configAt), extension: read(extensionAt) }));
 process.stdout.write('agent output\\n');
@@ -53,6 +53,9 @@ function cli(args: string[], env: Record<string, string | undefined> = {}, entry
         HOME: path.join(sandbox, 'home'),
         OMGVIBE_HOME: path.join(sandbox, 'omgvibe'),
         OMGVIBE_USER_HOME: path.join(sandbox, 'home'),
+        TMPDIR: sandbox,
+        TSX_DISABLE_CACHE: '1',
+        OMGVIBE_VELA_URL: 'off',
         OMGVIBE_NO_UPDATE_CHECK: '1',
         OHMYGPT_BASE_URL: gateway.url,
         FAKE_AGENT_RECORD: record,
@@ -190,7 +193,9 @@ describe('launching an agent', () => {
     expect(result.code).toBe(0);
     const run = await recorded();
     expect(run.args.slice(-2)).toEqual(['exec', 'fix it']);
-    expect(run.args).toContain('model="openai/gpt-6.1-terra"');
+    expect(run.args).toContain('model="openai/gpt-6.3-astra"');
+    expect(run.args).toContain('model_reasoning_effort="low"');
+    expect(run.args).not.toContain('web_search="disabled"');
     expect(run.args).toContain(`model_providers.omgvibe.base_url="${gateway.url}/v1"`);
     expect(run.env.OHMYGPT_API_KEY).toBe(MOCK_KEY);
   });
@@ -330,5 +335,89 @@ describe('setup and reset', () => {
     expect(result.stderr).toContain('~/.pi/agent/models.json');
     expect(result.stderr).toContain('omgvibe pi');
     expect(await fs.readFile(path.join(dir, 'models.json'), 'utf8')).toBe('{ broken');
+  });
+});
+
+describe('Vela, aliases and command diagnostics', () => {
+  it('uses invocation-aware recovery instructions for broken config files', async () => {
+    const home = path.join(sandbox, 'corrupt');
+    await fs.mkdir(home);
+    await fs.writeFile(path.join(home, 'config.json'), '{');
+    expect((await ov(['status'], { OMGVIBE_HOME: home })).stderr).toContain('ov login');
+  });
+
+  it('adopts Vela on login, checks it on every launch and flags stopped setup endpoints', async () => {
+    const env = {
+      OMGVIBE_HOME: path.join(sandbox, 'vela-config'),
+      OMGVIBE_USER_HOME: path.join(sandbox, 'vela-user'),
+      OHMYGPT_BASE_URL: undefined,
+      OMGVIBE_VELA_URL: gateway.url,
+      HTTP_PROXY: 'http://127.0.0.1:9',
+      NO_PROXY: 'internal.test',
+    };
+    const before = gateway.requests.length;
+    expect((await ov(['login', '--key', MOCK_KEY], env)).stdout).toContain('Detected running Vela');
+    for (let i = 0; i < 2; i++) {
+      expect((await ov(['opencode'], env)).code).toBe(0);
+      const run = await recorded();
+      expect(run.env.no_proxy).toBe('internal.test,127.0.0.1,localhost');
+      expect(run.env.NO_PROXY).toBe(run.env.no_proxy);
+      expect(JSON.parse(run.env.OPENCODE_CONFIG_CONTENT!).model).toBe('ohmygpt/deepseek/deepseek-flash');
+    }
+    const pings = gateway.requests.slice(before).filter(({ path }) => path === '/api/v1/ping');
+    expect(pings).toHaveLength(3);
+    expect(pings.every(({ headers }) => !headers.authorization)).toBe(true);
+    const setup = await ov(['setup', 'codex', '--yes'], env);
+    expect(setup.stdout).toContain('npx omgvela@latest service install');
+    const toml = await fs.readFile(path.join(env.OMGVIBE_USER_HOME, '.codex', 'config.toml'), 'utf8');
+    expect(toml).toContain('model_reasoning_effort = "low"');
+    const status = JSON.parse((await ov(['status', '--json'], env)).stdout);
+    expect(status.vela).toMatchObject({ active: true, available: true, url: gateway.url });
+    expect(status.endpoint.source).toBe('vela');
+
+    const direct = { ...env, OMGVIBE_VELA_URL: 'off', OHMYGPT_BASE_URL: gateway.url };
+    expect((await ov(['status'], direct)).stdout).toContain('Setup points to an unavailable Vela');
+    const doctor = await ov(['doctor', '--json'], direct);
+    expect(doctor.code).toBe(1);
+    expect(JSON.parse(doctor.stdout).checks).toContainEqual(expect.objectContaining({ name: 'codex', ok: false }));
+    expect((await ov(['claude', '--endpoint', 'vela'], direct)).stderr).toContain('npx omgvela@latest service start');
+  }, 15_000);
+
+  it('passes rolling and qualified names verbatim and lists models exclusive to one agent protocol', async () => {
+    const flash = 'deepseek/deepseek-flash';
+    for (const name of [flash, 'deepseek:' + flash, 'deepseek-chat', 'deepseek-reasoner']) {
+      expect((await ov(['claude', '-m', name], signedIn)).code).toBe(0);
+      expect((await recorded()).env.ANTHROPIC_MODEL).toBe(name);
+    }
+    const table = await ov(['models', flash]);
+    expect(table.stdout).toContain('deepseek/deepseek-v4.1-flash-1214');
+    expect(table.stdout).toContain(flash);
+    const models = ['openai-responses', 'anthropic-messages'].map((id) => ({
+      id: 'only/' + id, protocols: [{ id }], context_length: 128_000, modalities: { output: ['text'] },
+    }));
+    const other = await startMockGateway({ models });
+    try {
+      const list = await ov(['models', '--json'], { OHMYGPT_BASE_URL: other.url });
+      expect(JSON.parse(list.stdout)).toHaveLength(2);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it.each([
+    ['invalid_api_key', 'Create a new key'], ['api_key_expired', 'Create a new key'], ['api_key_disabled', 'Create a new key'],
+    ['insufficient_credits', '/billing'], ['api_key_spend_limit_exceeded', 'spending limit'],
+    ['model_not_allowed', 'models and providers'], ['provider_not_allowed', 'models and providers'],
+    ['account_suspended', 'suspended'], ['rate_limit_exceeded', 'Rate limit'],
+  ])('uses the gateway error code %s for doctor hints', async (code, hint) => {
+    const path = code!.startsWith('api_key') ? '/v1/me' : '/v1/responses';
+    const server = await startMockGateway({ failure: { path, status: 403, code: code! } });
+    try {
+      const result = await ov(['doctor', '--json'], { ...signedIn, OHMYGPT_BASE_URL: server.url });
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.stdout).checks).toContainEqual(expect.objectContaining({ hint: expect.stringContaining(hint!) }));
+    } finally {
+      await server.close();
+    }
   });
 });

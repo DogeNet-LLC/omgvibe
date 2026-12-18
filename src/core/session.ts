@@ -2,7 +2,8 @@ import type { AgentDefinition } from '../agents/types';
 import { t } from '../i18n';
 import { cleanKey, KEY_ENV } from './account';
 import {
-  agentModels,
+  findModel,
+  isAgentModel,
   type LoadedCatalog,
   loadCatalog,
   matchModel,
@@ -20,6 +21,7 @@ import {
 } from './endpoints';
 import { type Config, updateConfig } from './store';
 import { CliError, note } from './ui';
+import { checkVela, configuredVelaUrl, enableVela, needsVelaDoctor, type VelaStatus } from './vela';
 
 /** Options omgvibe itself understands; everything else on the command line belongs to a command or an agent. */
 export interface Options {
@@ -86,11 +88,17 @@ export function requireKey(options: Options, config: Config, env: NodeJS.Process
 /** An automatically chosen endpoint is measured again after this long. */
 const REPROBE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
-export type EndpointSource = 'flag' | 'env' | 'pinned' | 'auto' | 'default';
+export type EndpointSource = 'flag' | 'env' | 'pinned' | 'auto' | 'default' | 'vela' | 'fallback';
 
 export interface ResolvedEndpoint {
   endpoint: Endpoint;
   source: EndpointSource;
+  vela?: VelaStatus;
+}
+
+export function warnVelaFallback(check: VelaStatus, preferred?: string): void {
+  if (needsVelaDoctor(check)) note.warn(`${t().velaNoUpstream(check.url)} ${t().velaFallback}`);
+  else if (preferred) note.warn(`${t().velaUnavailable(preferred)} ${t().velaFallback} ${t().velaStart}`);
 }
 
 function parseEndpoint(value: string): Endpoint {
@@ -101,17 +109,21 @@ function parseEndpoint(value: string): Endpoint {
   }
 }
 
-/** Measures every endpoint and remembers the fastest as the automatic choice. */
-export async function measureAndSave(env: NodeJS.ProcessEnv = process.env): Promise<{ results: ProbeResult[]; best: ProbeResult | null }> {
+/** Update the direct route without replacing a saved Vela address. */
+export function rememberRegion(config: Config, url: string): void {
+  const preferred = configuredVelaUrl(config);
+  if (preferred && !config.vela) enableVela(config, preferred);
+  config.endpoint = url;
+  config.endpointPinned = false;
+  config.endpointProbedAt = Date.now();
+}
+
+export async function measureAndSave(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ results: ProbeResult[]; best: ProbeResult | null }> {
   const results = await probeAll(ENDPOINTS, { env });
   const best = fastest(results);
-  if (best) {
-    await updateConfig((config) => {
-      config.endpoint = best.endpoint.url;
-      config.endpointPinned = false;
-      config.endpointProbedAt = Date.now();
-    }, env);
-  }
+  if (best) await updateConfig((config) => rememberRegion(config, best.endpoint.url), env);
   return { results, best };
 }
 
@@ -126,9 +138,31 @@ export async function resolveEndpointFor(
   config: Config,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ResolvedEndpoint> {
+  if (options.endpoint?.toLowerCase() === 'vela') {
+    const vela = await checkVela(env, config.velaUrl);
+    if (needsVelaDoctor(vela)) throw new CliError(t().velaNoUpstream(vela.url));
+    if (!vela.available) throw new CliError(t().velaUnavailable(vela.url), [t().velaStart]);
+    return { endpoint: { id: 'vela', url: vela.url }, source: 'vela', vela };
+  }
   if (options.endpoint) return { endpoint: parseEndpoint(options.endpoint), source: 'flag' };
   const fromEnv = env[BASE_URL_ENV]?.trim();
   if (fromEnv) return { endpoint: parseEndpoint(fromEnv), source: 'env' };
+
+  const preferred = configuredVelaUrl(config);
+  if (preferred) {
+    const vela = await checkVela(env, config.vela ? config.velaUrl : preferred);
+    if (vela.available) {
+      const trusted = !config.velaUrl || config.velaUrl === vela.url || vela.serviceUrl === vela.url;
+      if (trusted && (config.velaUrl !== vela.url || !config.vela)) {
+        await updateConfig((current) => enableVela(current, vela.url), env);
+      }
+      return { endpoint: { id: 'vela', url: vela.url }, source: 'vela', vela };
+    }
+    warnVelaFallback(vela, preferred);
+    const { best } = await measureAndSave(env);
+    const saved = ENDPOINTS.find((region) => region.url === config.endpoint);
+    return { endpoint: best?.endpoint ?? saved ?? DEFAULT_ENDPOINT, source: 'fallback', vela };
+  }
 
   if (config.endpoint) {
     const saved = parseEndpoint(config.endpoint);
@@ -151,12 +185,12 @@ export async function resolveEndpointFor(
 
 /** The catalog, or `null` when it cannot be had (offline with no cached copy). Never throws. */
 export async function tryLoadCatalog(
-  endpoint: string,
+  endpoint: Endpoint,
   env: NodeJS.ProcessEnv = process.env,
   refresh = false,
 ): Promise<LoadedCatalog | null> {
   try {
-    return await loadCatalog({ endpoint, env, refresh });
+    return await loadCatalog({ endpoint: endpoint.url, vela: endpoint.id === 'vela', env, refresh });
   } catch {
     return null;
   }
@@ -176,12 +210,13 @@ export function resolveNamedModel(agent: AgentDefinition, input: string, catalog
   if (!catalog) return { id: input.trim() };
   const match = matchModel(catalog.models, input);
   if (!match.model) {
+    if (!match.suggestions.length) return { id: match.id };
     note.warn(t().modelUnknown(input.trim()));
-    if (match.suggestions.length > 0) note.info(t().modelSuggest(match.suggestions.join(', ')));
+    note.info(t().modelSuggest(match.suggestions.join(', ')));
     return { id: input.trim() };
   }
   const model = match.model;
-  if (match.corrected) note.info(t().modelCorrected(input.trim(), model.id));
+  if (match.corrected) note.info(t().modelCorrected(input.trim(), match.id));
   if (model.protocols.length > 0 && !model.protocols.includes(agent.protocol)) {
     throw new CliError(t().modelWrongProtocol(model.id, agent.name, t().protocolName[agent.protocol]));
   }
@@ -189,7 +224,7 @@ export function resolveNamedModel(agent: AgentDefinition, input: string, catalog
     note.warn(model.retiring.sunsetAt ? t().modelRetiring(model.id, model.retiring.sunsetAt) : t().modelRetiringSoon(model.id));
     if (model.retiring.successor) note.info(t().modelSuccessor(model.retiring.successor));
   }
-  return { id: model.id, entry: model };
+  return { id: match.id, entry: model };
 }
 
 /**
@@ -205,13 +240,12 @@ export function resolveDefaultModel(
   const remembered = config.models?.[agent.id];
   if (remembered) {
     if (!catalog) return { id: remembered };
-    const entry = agentModels(catalog.models, agent.protocol).find((model) => model.id === remembered);
-    if (entry) return { id: entry.id, entry };
+    const entry = findModel(catalog.models, remembered);
+    if (entry && isAgentModel(entry, agent.protocol)) return { id: remembered, entry };
   }
   if (!agent.modelRequired) return undefined;
   if (!catalog) return agent.preferredModels[0] ? { id: agent.preferredModels[0] } : undefined;
-  const entry = pickDefaultModel(catalog.models, agent.protocol, agent.preferredModels);
-  return entry ? { id: entry.id, entry } : undefined;
+  return pickDefaultModel(catalog.models, agent.protocol, agent.preferredModels);
 }
 
 /** `3 h`, `2 d`: how long ago `timestamp` was, in the active language. */

@@ -4,9 +4,17 @@
 
 The source of truth is [`src/agents/`](../src/agents); each adapter links to the documentation it follows.
 
+## Shared defaults and endpoints
+
+opencode, Kilo Code, Qwen Code, Pi and CodeWhale default to `deepseek/deepseek-flash`. This rolling alias is the ID passed to the agent. The corresponding dated entry supplies the model name, token limits and prices. opencode, Kilo Code and Pi register the alias itself in their provider lists. Pi also reads cache read and write prices when available.
+
+When [OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) is enabled, omgvibe checks its connection before launching. A failed check triggers a fresh measurement of the six direct endpoints. Local launches preserve existing exclusions and add loopback hosts to `NO_PROXY` and `no_proxy`. A standalone agent uses the URL written by `setup`. Keep Vela running with `npx omgvela@latest service install` or rerun `setup` after changing endpoints.
+
 ## Claude Code — `ov claude`
 
-Session: a settings file is written to `~/.omgvibe/run/`, passed with `--settings`, and removed when Claude Code exits. A file is used because a `env` block in `~/.claude/settings.json` overrides plain environment variables, while `--settings` ranks above it.
+Claude Code chooses its own models by default. The picker recommends `deepseek/deepseek-flash` as an alternative. Only `claude-…` and `anthropic/claude-…` use native Claude handling. For `claudecode/claude-…` omgvibe supplies the catalog window and sets all three aliases.
+
+A settings file is written to `~/.omgvibe/run/`, passed with `--settings`, and removed when Claude Code exits. A file is used because a `env` block in `~/.claude/settings.json` overrides plain environment variables, while `--settings` ranks above it.
 
 | Variable | Value |
 | --- | --- |
@@ -36,12 +44,14 @@ Session: `-c key=value` overrides placed before your arguments, where Codex appl
 -c model="<model>"
 ```
 
-Two more overrides depend on the model:
+Codex prefers `openai/gpt-6.3-astra`, followed by `openai/gpt-6.1-terra`. Three overrides depend on the model.
 
-- `-c web_search="disabled"` when the gateway offers no web search for the model. Codex declares that tool on every request, and the gateway rejects it for a model without it.
+- `-c model_reasoning_effort="low"` for Astra unless your `-c` or `--config` already sets it.
+
+- `-c web_search="disabled"` when no provider lists web search for the model. A free search price counts as support. Codex declares that tool on every request, and the gateway rejects it for a model without it.
 - `-c model_context_window=<n>` when the model's window is smaller than the 272,000 tokens Codex assumes for a model it has no metadata for.
 
-Setup, in `~/.codex/config.toml`: `model`, `model_provider = "ohmygpt"`, `web_search = "disabled"` where it applies, and a `[model_providers.ohmygpt]` table that carries the key as `experimental_bearer_token`, so Codex needs no exported variable in the IDE extension or the desktop app.
+`setup` writes the same applicable effort and context settings in `~/.codex/config.toml` along with `model`, `model_provider = "ohmygpt"`, `web_search = "disabled"` where it applies, and a `[model_providers.ohmygpt]` table that carries the key as `experimental_bearer_token`, so Codex needs no exported variable in the IDE extension or the desktop app.
 
 ## opencode — `ov opencode`, Kilo Code — `ov kilo`
 

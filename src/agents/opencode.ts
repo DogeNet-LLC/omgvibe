@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { KEY_ENV } from '../core/account';
-import type { Model } from '../core/catalog';
+import { DEFAULT_FLASH_MODEL, type Model } from '../core/catalog';
 import type { AgentDefinition, InstallMethod, LaunchInput, SetupInput } from './types';
 
 /**
@@ -109,7 +109,7 @@ function openCodeLike(flavor: Flavor): AgentDefinition {
     docs: flavor.docs,
     install: flavor.install,
     modelRequired: true,
-    preferredModels: ['deepseek/deepseek-v4.1-flash-1017'],
+    preferredModels: [DEFAULT_FLASH_MODEL],
 
     launch(input) {
       // The key stays out of the config text: `{env:…}` is resolved by the agent.
