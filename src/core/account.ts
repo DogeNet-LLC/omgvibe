@@ -14,7 +14,7 @@ export interface Account {
   userId: number;
   /** Requests per minute allowed for the account. */
   rpm: number;
-  /** False until the first top-up; models only answer after it. */
+  /** Whether there has been a top-up. Granted credit is separate. */
   toppedUp: boolean;
 }
 
@@ -23,7 +23,7 @@ export type KeyCheck =
   /** The gateway rejected the key. `code` is its stable error code, e.g. `invalid_api_key`. */
   | { ok: false; reason: 'rejected'; status: number; code?: string; message: string }
   /** Too many failed attempts from this key or address; trying again now only extends the lockout. */
-  | { ok: false; reason: 'throttled'; message: string }
+  | { ok: false; reason: 'throttled'; code?: string; message: string }
   /** The gateway could not be reached or answered with a server error; the key is unverified, not bad. */
   | { ok: false; reason: 'unreachable'; message: string };
 
@@ -73,7 +73,7 @@ export async function checkKey(endpoint: string, apiKey: string, env: NodeJS.Pro
 
   const error = parseJson<ErrorBody>(response)?.error;
   const message = error?.message ?? `HTTP ${response.status}`;
-  if (response.status === 429) return { ok: false, reason: 'throttled', message };
+  if (response.status === 429) return { ok: false, reason: 'throttled', code: error?.code, message };
   if (response.status >= 500) return { ok: false, reason: 'unreachable', message };
   return { ok: false, reason: 'rejected', status: response.status, code: error?.code ?? error?.type, message };
 }

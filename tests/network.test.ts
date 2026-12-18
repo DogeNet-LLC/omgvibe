@@ -44,7 +44,7 @@ describe('endpoints', () => {
     expect(fastest([down!])).toBeNull();
   });
 
-  it('counts any HTTP answer as reachable', async () => {
+  it('counts a missing ping route as reachable', async () => {
     // The mock answers /api/v1/ping; a gateway without that route answers 404 and is still reachable.
     const server = http.createServer((_, response) => response.writeHead(404).end());
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -117,7 +117,7 @@ describe('http', () => {
     const seen: string[] = [];
     const proxy = http.createServer((request, response) => {
       seen.push(request.url ?? '');
-      const target = new URL(request.url!);
+      const target = new URL(new URL(request.url!).pathname, gateway.url);
       const upstream = http.request({ host: target.hostname, port: target.port, path: target.pathname, method: request.method, headers: request.headers }, (reply) => {
         response.writeHead(reply.statusCode ?? 502, reply.headers);
         reply.pipe(response);
@@ -126,10 +126,12 @@ describe('http', () => {
     });
     await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
     const { port } = proxy.address() as AddressInfo;
-    const response = await httpRequest(`${gateway.url}/api/v1/ping`, { env: { HTTP_PROXY: `http://127.0.0.1:${port}` } });
+    const env = { HTTP_PROXY: `http://127.0.0.1:${port}`, OMGVIBE_VELA_URL: 'off' };
+    const response = await httpRequest('http://gateway.test/api/v1/ping', { env });
+    expect((await httpRequest(`${gateway.url}/api/v1/ping`, { env })).status).toBe(200);
     proxy.close();
     expect(response.status).toBe(200);
-    expect(seen).toEqual([`${gateway.url}/api/v1/ping`]);
+    expect(seen).toEqual(['http://gateway.test/api/v1/ping']);
   });
 
   it('reports a proxy that refuses the tunnel', async () => {

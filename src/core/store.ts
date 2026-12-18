@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
 
+import { t } from '../i18n';
+import { DEFAULT_FLASH_MODEL } from './catalog';
 import { readText, writeJsonAtomic } from './fsx';
+import { cmd } from './invocation';
 import { paths } from './paths';
 
 export type Lang = 'en' | 'zh' | 'ja';
@@ -14,6 +17,11 @@ export interface Config {
   endpointPinned?: boolean;
   /** When the endpoint was last measured (epoch ms). */
   endpointProbedAt?: number;
+  /** Keep the direct regional fallback in endpoint when Vela is enabled. */
+  vela?: boolean;
+  velaUrl?: string;
+  velaOffered?: boolean;
+  migrations?: string[];
   lang?: Lang;
   /** Model last used per agent id; the default for the next launch of that agent. */
   models?: Record<string, string>;
@@ -27,6 +35,22 @@ export interface Config {
 }
 
 const RECENT_MODELS = 8;
+const FLASH_MIGRATION = 'default-flash-1017-to-rolling';
+
+function migrate(config: Config): boolean {
+  if (config.migrations?.includes(FLASH_MIGRATION)) return false;
+  const old = 'deepseek/deepseek-v4.1-flash-1017';
+  // Claude would revert to its native models if we removed the override.
+  if (config.models?.claude === old) config.models.claude = DEFAULT_FLASH_MODEL;
+  for (const id of ['opencode', 'kilo', 'qwen', 'pi', 'codewhale']) {
+    if (config.models?.[id] === old) delete config.models[id];
+  }
+  if (config.recentModels?.includes(old)) {
+    config.recentModels = [...new Set(config.recentModels.map((id) => id === old ? DEFAULT_FLASH_MODEL : id))];
+  }
+  config.migrations = [...(config.migrations ?? []), FLASH_MIGRATION];
+  return true;
+}
 
 /**
  * Reads `config.json`. A missing file is an empty config; a corrupt one is
@@ -40,12 +64,14 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error(`${file} is not valid JSON. Fix or delete it, then run \`omgvibe login\` again.`);
+    throw new Error(t().errConfigJson(file, cmd('login')));
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`${file} must contain a JSON object. Fix or delete it, then run \`omgvibe login\` again.`);
+    throw new Error(t().errConfigJson(file, cmd('login')));
   }
-  return parsed as Config;
+  const config = parsed as Config;
+  if (migrate(config)) await saveConfig(config, env).catch(() => undefined);
+  return config;
 }
 
 /** The file holds the API key, so it is owner-only (0600) inside an owner-only directory. */
@@ -60,6 +86,7 @@ export async function updateConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Config> {
   const config = await loadConfig(env);
+  migrate(config); // Mark new configs before the first explicit choice.
   change(config);
   await saveConfig(config, env);
   return config;

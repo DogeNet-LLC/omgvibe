@@ -10,7 +10,7 @@ export type EndpointId = 'cloudflare' | 'us' | 'asia' | 'cn2' | 'sg' | 'eu';
 
 export interface Endpoint {
   /** A known region id, or `custom` for a URL the user supplied. */
-  id: EndpointId | 'custom';
+  id: EndpointId | 'vela' | 'custom';
   /** Base URL without a trailing slash and without `/v1`. */
   url: string;
 }
@@ -74,8 +74,8 @@ const median = (values: number[]): number => {
 /**
  * Measures one endpoint. Agents keep their connection open, so what matters is
  * the round trip on a warm connection: requests run in sequence over one
- * keep-alive socket and the first (cold) sample is set aside. Any HTTP answer
- * counts as reachable; only the network is being measured.
+ * keep-alive socket and the first (cold) sample is set aside. Server or proxy
+ * failures disqualify the endpoint even if the connection itself is fast.
  */
 export async function probeEndpoint(endpoint: Endpoint, options: ProbeOptions = {}): Promise<ProbeResult> {
   const attempts = Math.max(1, options.attempts ?? 3);
@@ -88,6 +88,11 @@ export async function probeEndpoint(endpoint: Endpoint, options: ProbeOptions = 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         const response = await httpRequest(target, { agent, timeoutMs, env: options.env });
+        const velaError = response.headers['x-omgvela-error'];
+        if (response.status >= 500 || velaError !== undefined) {
+          const detail = velaError === undefined ? '' : ` (X-Omgvela-Error: ${velaError})`;
+          return { endpoint, latencyMs: null, error: `HTTP ${response.status}${detail}` };
+        }
         samples.push(response.elapsedMs);
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause);

@@ -9,7 +9,7 @@ npm install -g omgvibe
 ov claude
 ```
 
-初回は OhMyGPT の API キーを尋ね、各リージョンのエンドポイントを計測して最速のものを選びます。それ以降は、キー・エンドポイント・モデルをそのセッションの引数と環境変数として渡した状態でエージェントが起動します。エージェント自身の設定ファイルには手を触れません。
+初回サインイン時には、接続可能な [OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) が起動していればそのまま使います。それ以外の場合は 6 リージョンを計測し、最速の接続先を保存してから Vela のインストールを提案します。セッション起動時にはキー、接続先、モデルを渡し、エージェント自身の設定ファイルは変更しません。
 
 `ov` は `omgvibe` の短い名前です。両方がインストールされ、同じプログラムを実行します。インストールせずに試す場合：
 
@@ -31,7 +31,7 @@ Node.js 20.12 以上が必要です。
 | `ov models [検索語…]` | 使えるモデルをコンテキスト長と料金つきで一覧する |
 | `ov status` | サインイン状態、エンドポイント、インストール済みエージェントを表示する |
 | `ov doctor` | キー、エンドポイント、3 種類の API プロトコルを無料で確認する |
-| `ov endpoint [リージョン\|url\|auto]` | エンドポイントを計測して選ぶ |
+| `ov endpoint [リージョン\|url\|auto\|vela]` | エンドポイントを計測して選ぶ |
 | `ov update` | omgvibe を更新する |
 
 ## 対応エージェント
@@ -60,26 +60,30 @@ ov claude -- --model opus        # -- の後ろは --model も Claude Code に�
 
 ## モデルを選ぶ
 
-OhMyGPT のチャットモデルはどれも 3 種類のプロトコルすべてに対応しているため、どのモデルもどのエージェントで使えます。
+`ov models` には、少なくとも 1 つのエージェント用プロトコルに対応するコーディング向けモデルが表示されます。ID、名前、エイリアスで検索できます。各エージェントの選択画面には対応するモデルだけが表示されます。
 
 ```bash
-ov models                 # すべてのチャットモデル（性能の高い順）
+ov models                 # コーディング向けモデル
 ov models claude sonnet   # 検索
-ov codex --model zhipu/glm-5.3
+ov claude --model deepseek/deepseek-flash
 ov opencode --pick        # 検索できる一覧から選ぶ。選んだモデルは記憶される
 ```
 
 モデル ID は毎週変わる最新のカタログ（`GET /v1/models`）から取得するため、omgvibe 自体はモデル一覧を持ちません。名前の打ち間違いは補正します（`claude-sonet-5-5` → `anthropic/claude-sonnet-5-5`）。存在しないバージョンを別のバージョンに置き換えることはしません。
 
-`--model` を付けない場合：
+### 既定のモデル
 
-- **Claude Code** は自身の既定モデルを使い、`opus`・`sonnet`・`haiku` のエイリアスもそのまま使えます。OhMyGPT は Claude Code が送る Claude のモデル名を受け付けます。
-- **Codex** は `openai/gpt-6.1-terra`、それ以外のエージェントは `deepseek/deepseek-v4.1-flash-1017` を使います。提供が終了した場合は、カタログが示す後継モデルに切り替わります。
-- `--pick`、メニュー、`setup` で選んだモデルは、そのエージェントの既定として記憶されます。
+- **Claude Code** は独自の既定モデルと `opus`、`sonnet`、`haiku` を使います。選択画面のおすすめは `deepseek/deepseek-flash` です。Claude Code に任せる項目を選ぶと、以前の指定を解除できます。
+- **Codex** は `openai/gpt-6.3-astra` を推論強度 `low` で使います。次の候補は `openai/gpt-6.1-terra` です。`ov codex -c 'model_reasoning_effort="high"'` で強度を変更できます。
+- **opencode、Kilo Code、Qwen Code、Pi、CodeWhale** は `deepseek/deepseek-flash` を使います。
+
+エイリアスは新しいリリースに追従します。たとえば、選択画面に `deepseek/deepseek-v4.1-flash-1214` の上限と料金が表示されても、実際のリクエストには `deepseek/deepseek-flash` を使います。バージョンを固定するには日付付きの ID を選びます。6 リージョンと Vela は 6 時間有効なカタログキャッシュを共有します。カスタムゲートウェイは URL ごとに区別します。表示料金は現在の時間帯に合わせて計算します。
+
+`--pick` や `setup` で選んだモデル、メニューで変更したモデルはエージェントごとに記憶されます。メニューの初期値をそのまま受け入れると、自動選択が続きます。Claude Code に `deepseek/deepseek-v4.1-flash-1017` を保存していた場合、更新時に `deepseek/deepseek-flash` に切り替え、引き続き Flash を使います。opencode、Kilo Code、Qwen Code、Pi、CodeWhale はこの旧設定を解除し、既定モデルに従います。移行は一度だけで、後から旧バージョンを再選択できます。エージェント自身の設定も更新するには `ov setup` を再実行してください。
 
 ## セッションか setup か
 
-`ov <agent>` はディスク上の何も変更しません。同じエージェントを別のプロバイダーでも使う場合や、そのマシンの設定を変えたくない場合に向いています。
+`ov <agent>` はエージェントの設定を維持するため、一時的にプロバイダーを切り替えるときに便利です。
 
 `ov setup` は、起動方法にかかわらず（素の `claude`、Codex のデスクトップアプリ、IDE 拡張）エージェントを OhMyGPT で使いたい場合のためのものです。
 
@@ -102,7 +106,22 @@ OHMYGPT_API_KEY=sk-... npx omgvibe claude -p "hello"     # CI やコンテナ
 
 ## エンドポイント
 
-OhMyGPT は同じ API を複数のリージョンから提供しています。omgvibe は確立済みの接続で各エンドポイントを計測して最速のものを使い、週に一度計測し直します。
+### OhMyGPT Vela
+
+[OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) は高速な経路を自動で選ぶローカルプロキシです。サインイン時は `--endpoint`、`OHMYGPT_BASE_URL`、固定した接続先の順に優先します。指定がなければ Vela（通常は `http://127.0.0.1:22333`）を確認し、接続できれば既定にします。接続できなければ、対話モードではキーの確認後にバックグラウンドサービスのインストールを提案します。断った場合やインストールに失敗した場合も、計測で選んだリージョンを使えます。起動中の Vela が OhMyGPT に接続できない場合は、`npx omgvela@latest doctor` で接続を確認してください。
+
+```bash
+ov endpoint vela                     # Vela を選択し、必要ならインストールを提案
+npx omgvela@latest service install   # バックグラウンドサービスをインストールして起動
+npx omgvela@latest service start     # 停止したサービスを起動
+npx omgvela@latest                   # フォアグラウンドで起動
+```
+
+起動ごとにキーを送らずに疎通を確認します。Vela が OhMyGPT に接続できない場合は 6 リージョンを再計測し、最速の接続先を使います。次回は再び Vela を試します。`--endpoint vela` を明示した場合、接続に失敗するとエラーになります。`setup` は固定 URL を書き込むため、エージェントを単独で使うときも Vela を起動しておいてください。`ov status` と `ov doctor` で設定済みの Vela の接続障害を確認できます。
+
+### リージョンへの直接接続
+
+`ov endpoint auto` で Vela モードを解除し、6 リージョンを計測します。その後は週に一度再計測します。リージョンや URL の固定でも Vela モードを解除できます。
 
 | リージョン | ベース URL |
 | --- | --- |
@@ -119,7 +138,7 @@ ov endpoint cn2      # 常にこれを使う
 ov endpoint auto     # 最速の自動選択に戻す
 ```
 
-`--endpoint <リージョン|url>` または環境変数 `OHMYGPT_BASE_URL` は、その実行だけのエンドポイントを指定します。omgvibe 自身のリクエストも、起動するエージェントと同じく `HTTPS_PROXY` / `HTTP_PROXY` を通り、`NO_PROXY` に従います。そのため、エージェントが実際に使う経路で計測されます。
+`--endpoint` はその実行に限り `OHMYGPT_BASE_URL` より優先されます。外部接続は `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY` に従います。ループバック接続はプロキシを経由せず、起動時に `NO_PROXY` と `no_proxy` にループバックアドレスを追加します。
 
 ## 接続の確認
 
@@ -144,12 +163,18 @@ OhMyGPT への接続を確認しています  米国直結  https://api.ohmygpt.
 | --- | --- |
 | `-m`、`--model <id>` | 使うモデル |
 | `--pick` | 検索できる一覧からモデルを選ぶ |
-| `--endpoint <リージョン\|url>` | 今回使うエンドポイント |
+| `--endpoint <リージョン\|url\|vela>` | 今回使うエンドポイント |
 | `--key <key>` | 今回使う API キー |
 | `--lang <en\|zh\|ja>` | 言語。既定はシステムのロケールに従う |
 | `--install` | 未インストールのエージェントを確認なしでインストールする |
 | `-y`、`--yes` | 既定値をそのまま使い、質問しない |
 | `--json` | `models`、`status`、`doctor`、`endpoint` を JSON で出力する |
+| `--all` | `models` ですべてのモデルを表示する |
+| `--refresh` | `models` でカタログを再取得する |
+| `--no-browser` | ブラウザを開かずにキーを貼り付ける |
+| `-h`、`--help` | ヘルプを表示する |
+| `-v`、`--version` | バージョンを表示する |
+| `--` | 残りの引数をエージェントに渡す |
 
 エージェント名の後ろで omgvibe が受け取るのは `--model`/`-m`、`--pick`、`--endpoint`、`--key`、`--lang`、`--install`、`--yes` だけです。そのため `ov claude --help` は Claude Code のヘルプを表示します。
 
@@ -184,7 +209,7 @@ omgvibe はテレメトリを送信しません。新しいバージョンの有
 
 ## サポート
 
-- キーと料金：<https://www.ohmygpt.com/keys>
+- [API キー](https://www.ohmygpt.com/keys) · [請求とチャージ](https://www.ohmygpt.com/billing)
 - ドキュメント：<https://www.ohmygpt.com/docs>
 - 不具合の報告：<https://github.com/DogeNet-LLC/omgvibe/issues> または help@ohmygpt.com
 

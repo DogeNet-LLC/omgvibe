@@ -9,7 +9,7 @@ npm install -g omgvibe
 ov claude
 ```
 
-第一次运行会让你填 OhMyGPT API Key，并给各地区节点测速、选出最快的那个。之后再运行，Agent 启动时就已经接好：Key、节点和模型通过命令行参数与环境变量传给这一次会话，Agent 自己的配置文件不会被改动。
+首次登录时，omgvibe 会优先使用正在运行且连接正常的 [OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela)。如果 Vela 不可用，omgvibe 会给六个地区节点测速，保存最快的节点，并询问是否安装 Vela。启动会话时会传入 Key、节点和模型，Agent 自己的配置文件保持不变。
 
 `ov` 是 `omgvibe` 的短名，两个命令会一起装上，运行的是同一个程序。不想安装、只想先试试：
 
@@ -31,7 +31,7 @@ npx omgvibe claude
 | `ov models [关键字…]` | 列出可用模型，带上下文长度和价格 |
 | `ov status` | 查看登录状态、节点和已安装的 Agent |
 | `ov doctor` | 检查 Key、节点和三种 API 协议，不产生费用 |
-| `ov endpoint [地区\|url\|auto]` | 测速并选择节点 |
+| `ov endpoint [地区\|url\|auto\|vela]` | 测速并选择节点 |
 | `ov update` | 更新 omgvibe |
 
 ## 支持的 Agent
@@ -60,26 +60,30 @@ ov claude -- --model opus        # -- 之后，连 --model 也交给 Claude Code
 
 ## 选模型
 
-OhMyGPT 上的对话模型都同时支持三种协议，所以任何模型都能用在任何 Agent 里。
+`ov models` 列出至少支持一种 Agent 协议的编程模型，可按 ID、名称或别名搜索。每个 Agent 的选择器只显示与其协议兼容的模型。
 
 ```bash
-ov models                 # 全部对话模型，强的排前面
+ov models                 # 适合编程 Agent 的模型
 ov models claude sonnet   # 搜索
-ov codex --model zhipu/glm-5.3
+ov claude --model deepseek/deepseek-flash
 ov opencode --pick        # 从可搜索的列表里选，选过会记住
 ```
 
 模型 ID 取自实时目录（`GET /v1/models`）。目录每周都在变，所以 omgvibe 不内置模型表。名字拼错会自动纠正（`claude-sonet-5-5` → `anthropic/claude-sonnet-5-5`）；版本号对不上时不会替你换成别的版本。
 
-不带 `--model` 时：
+### 默认模型
 
-- **Claude Code** 用它自带的默认模型，`opus`、`sonnet`、`haiku` 这些别名照常可用，OhMyGPT 认它发出的 Claude 模型名。
-- **Codex** 用 `openai/gpt-6.1-terra`，其余 Agent 用 `deepseek/deepseek-v4.1-flash-1017`。默认模型下线后，改用目录里标明的替代模型。
-- 用 `--pick`、菜单或 `setup` 选过的模型，会记作这个 Agent 的默认模型。
+- **Claude Code** 默认自行选择模型，保留 `opus`、`sonnet` 和 `haiku` 别名。选择器推荐 `deepseek/deepseek-flash`。选择让 Claude Code 自行决定可清除之前的选择。
+- **Codex** 优先使用 `openai/gpt-6.3-astra`，推理强度为 `low`，备选为 `openai/gpt-6.1-terra`。可用 `ov codex -c 'model_reasoning_effort="high"'` 调整推理强度。
+- **opencode、Kilo Code、Qwen Code、Pi 和 CodeWhale** 默认使用 `deepseek/deepseek-flash`。
+
+滚动别名会随模型版本更新。例如，选择器可以显示 `deepseek/deepseek-v4.1-flash-1214` 的上下文和价格，实际请求仍使用 `deepseek/deepseek-flash`。想固定版本时请选带日期的 ID。六个地区节点与 Vela 共用一份模型目录缓存，有效期为六小时。自定义网关按 URL 隔离。价格按当前时段计算。
+
+`--pick`、`setup` 和菜单中主动更改的选项会按 Agent 记住。直接接受菜单初始默认值会保留自动选择。如果 Claude Code 记住了 `deepseek/deepseek-v4.1-flash-1017`，升级时会将其改为 `deepseek/deepseek-flash`，继续使用 Flash。opencode、Kilo Code、Qwen Code、Pi 和 CodeWhale 会清除此旧设置，跟随各自的默认模型。迁移只执行一次，之后仍可重新选择旧版本。要更新 Agent 自己的配置，请重新运行 `ov setup`。
 
 ## 会话还是 setup
 
-`ov <agent>` 不改磁盘上的任何东西。同一个 Agent 还要接别的服务商，或者不想动这台机器的配置时，用它。
+`ov <agent>` 保留 Agent 自己的配置，适合临时切换服务商。
 
 想让 Agent 不管怎么启动都走 OhMyGPT（直接敲 `claude`、Codex 桌面端、IDE 插件），用 `ov setup`。
 
@@ -102,7 +106,22 @@ OHMYGPT_API_KEY=sk-... npx omgvibe claude -p "hello"     # CI、容器
 
 ## 节点
 
-OhMyGPT 在多个地区提供同一套 API。omgvibe 在已建立的连接上给每个节点测速，用最快的那个，每周重测一次。
+### OhMyGPT Vela
+
+[OhMyGPT Vela](https://github.com/DogeNet-LLC/omgvela) 是自动选择快速线路的本地智能代理。登录依次优先使用 `--endpoint`、`OHMYGPT_BASE_URL` 和手动固定的节点。未指定时，先检查 Vela（默认 `http://127.0.0.1:22333`）。连接正常就直接设为默认节点。否则，交互式登录会在验证 Key 后询问是否安装后台服务。拒绝或安装失败时保留测速选出的节点。如果 Vela 已在运行但无法连接 OhMyGPT，请运行 `npx omgvela@latest doctor` 检查连接。
+
+```bash
+ov endpoint vela                     # 启用 Vela，必要时询问是否安装
+npx omgvela@latest service install   # 安装并启动后台服务
+npx omgvela@latest service start     # 启动已停止的服务
+npx omgvela@latest                   # 前台运行
+```
+
+每次启动都会发送不带 Key 的探测请求。如果 Vela 无法连接 OhMyGPT，omgvibe 会重新测量六个直连节点并使用最快的一个，下次启动再试 Vela。显式指定 `--endpoint vela` 时，Vela 不可用就会报错。`setup` 写入固定地址，独立启动 Agent 时请保持 Vela 运行。`ov status` 和 `ov doctor` 会提示配置中不可用的 Vela 地址。
+
+### 直连节点
+
+`ov endpoint auto` 关闭 Vela 模式并给六个地区节点测速，之后每周重测一次。固定地区或 URL 也会退出 Vela 模式。
 
 | 地区 | Base URL |
 | --- | --- |
@@ -119,7 +138,7 @@ ov endpoint cn2      # 固定用这个
 ov endpoint auto     # 恢复自动选最快
 ```
 
-`--endpoint <地区|url>` 或环境变量 `OHMYGPT_BASE_URL` 只影响当次运行。omgvibe 自己的请求和它启动的 Agent 一样，走 `HTTPS_PROXY` / `HTTP_PROXY` 并遵守 `NO_PROXY`，所以测到的就是 Agent 实际会走的线路。
+`--endpoint` 优先于 `OHMYGPT_BASE_URL`，仅影响本次运行。远程请求遵循 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。本地回环连接绕过代理，启动 Agent 时会将回环地址追加到 `NO_PROXY` 和 `no_proxy`。
 
 ## 检查连接
 
@@ -144,12 +163,18 @@ $ ov doctor
 | --- | --- |
 | `-m`、`--model <id>` | 要用的模型 |
 | `--pick` | 从可搜索的列表里选模型 |
-| `--endpoint <地区\|url>` | 本次使用的节点 |
+| `--endpoint <地区\|url\|vela>` | 本次使用的节点 |
 | `--key <key>` | 本次使用的 API Key |
 | `--lang <en\|zh\|ja>` | 语言，默认跟随系统 |
 | `--install` | Agent 未安装时直接安装，不再询问 |
 | `-y`、`--yes` | 全部采用默认值，不提问 |
 | `--json` | `models`、`status`、`doctor`、`endpoint` 输出 JSON |
+| `--all` | `models` 显示全部模型 |
+| `--refresh` | `models` 重新获取目录 |
+| `--no-browser` | 登录时直接粘贴 Key，不打开浏览器 |
+| `-h`、`--help` | 显示帮助 |
+| `-v`、`--version` | 显示版本 |
+| `--` | 将剩余参数转交给 Agent |
 
 Agent 名称之后，只有 `--model`/`-m`、`--pick`、`--endpoint`、`--key`、`--lang`、`--install`、`--yes` 归 omgvibe，所以 `ov claude --help` 显示的是 Claude Code 的帮助。
 
@@ -184,7 +209,7 @@ omgvibe 不上报任何遥测数据。它每天最多向 npm registry 查一次�
 
 ## 支持
 
-- Key 与充值：<https://www.ohmygpt.com/keys>
+- [API Key](https://www.ohmygpt.com/keys) · [账单与充值](https://www.ohmygpt.com/billing)
 - 文档：<https://www.ohmygpt.com/docs>
 - 问题反馈：<https://github.com/DogeNet-LLC/omgvibe/issues> 或 help@ohmygpt.com
 

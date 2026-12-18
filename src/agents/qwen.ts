@@ -1,3 +1,4 @@
+import { DEFAULT_FLASH_MODEL } from '../core/catalog';
 import type { AgentDefinition } from './types';
 
 /**
@@ -30,7 +31,7 @@ export const qwen: AgentDefinition = {
     },
   ],
   modelRequired: true,
-  preferredModels: ['deepseek/deepseek-v4.1-flash-1017'],
+  preferredModels: [DEFAULT_FLASH_MODEL],
 
   launch(input) {
     const flags = ['--auth-type', 'openai', '--openai-base-url', `${input.endpoint}/v1`];

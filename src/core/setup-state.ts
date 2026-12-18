@@ -27,6 +27,7 @@ export interface FileRecord {
 export interface AgentSetup {
   appliedAt: number;
   endpoint: string;
+  vela?: boolean;
   model?: string;
   files: FileRecord[];
 }
@@ -117,7 +118,7 @@ export interface AppliedFile {
 export async function applySetup(
   agentId: string,
   edits: readonly FileEdit[],
-  meta: { endpoint: string; model?: string },
+  meta: Pick<AgentSetup, 'endpoint' | 'model' | 'vela'>,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<AppliedFile[]> {
   const state = await loadSetupState(env);
@@ -166,7 +167,7 @@ export async function applySetup(
     await revertFile(stale).catch(() => undefined);
   }
 
-  state.agents[agentId] = { appliedAt: Date.now(), endpoint: meta.endpoint, model: meta.model, files: staged.map((entry) => entry.record) };
+  state.agents[agentId] = { appliedAt: Date.now(), ...meta, files: staged.map((entry) => entry.record) };
   await saveSetupState(state, env);
   return applied;
 }

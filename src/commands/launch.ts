@@ -4,6 +4,8 @@ import spawn from 'cross-spawn';
 import { locate, readVersion } from '../agents';
 import type { AgentDefinition, InstallMethod } from '../agents/types';
 import { agentModels } from '../core/catalog';
+import type { Endpoint } from '../core/endpoints';
+import { isLoopbackUrl, withLoopbackNoProxy } from '../core/http';
 import { userHome } from '../core/paths';
 import { runInteractive } from '../core/process';
 import { SessionScratch } from '../core/scratch';
@@ -13,15 +15,15 @@ import {
   endpointLabel,
   type Options,
   resolveDefaultModel,
-  resolveEndpointFor,
+  type ResolvedEndpoint,
   resolveNamedModel,
   tryLoadCatalog,
 } from '../core/session';
-import { loadConfig, rememberModel, updateConfig } from '../core/store';
+import { type Config, rememberModel, updateConfig } from '../core/store';
 import { ask, CliError, confirm, isInteractive, note } from '../core/ui';
 import { t } from '../i18n';
 import { pickModel } from './common';
-import { ensureKey } from './login';
+import { ensureSession } from './login';
 
 const methodsFor = (agent: AgentDefinition): InstallMethod[] =>
   agent.install.filter((method) => !method.platforms || method.platforms.includes(process.platform));
@@ -98,10 +100,10 @@ export async function ensureInstalled(
 async function chooseModel(
   agent: AgentDefinition,
   options: Options,
-  endpoint: string,
+  endpoint: Endpoint,
+  config: Config,
   env: NodeJS.ProcessEnv,
 ): Promise<{ model: ChosenModel | undefined; models: ReturnType<typeof agentModels> }> {
-  const config = await loadConfig(env);
   const catalog = await tryLoadCatalog(endpoint, env);
   const models = catalog ? agentModels(catalog.models, agent.protocol) : [];
 
@@ -109,7 +111,7 @@ async function chooseModel(
 
   if (options.pick) {
     if (!isInteractive()) throw new CliError(t().errNeedsTerminal('--pick'));
-    if (!catalog) throw new CliError(t().modelsLoadFailed(endpoint), [t().doctorHintNetwork]);
+    if (!catalog) throw new CliError(t().modelsLoadFailed(endpoint.url), [t().doctorHintNetwork]);
     const picked = await pickModel(agent, catalog, config, config.models?.[agent.id]);
     await updateConfig((current) => {
       if (picked) rememberModel(current, agent.id, picked.id);
@@ -134,13 +136,12 @@ export async function launch(
   userArgs: string[],
   options: Options,
   env: NodeJS.ProcessEnv = process.env,
+  preflight?: ResolvedEndpoint,
 ): Promise<number> {
-  const { key } = await ensureKey(options, env);
-  const config = await loadConfig(env);
-  const { endpoint } = await resolveEndpointFor(options, config, env);
+  const { key, endpoint, config } = await ensureSession(options, env, preflight);
   const executable = await ensureInstalled(agent, options, env);
   const [{ model, models }, version] = await Promise.all([
-    chooseModel(agent, options, endpoint.url, env),
+    chooseModel(agent, options, endpoint, config, env),
     readVersion(agent, executable, env),
   ]);
 
@@ -170,7 +171,8 @@ export async function launch(
       note.info(t().launchLine(agent.name, model?.id ?? t().launchNativeModel, endpointLabel(endpoint)));
     }
     try {
-      return await runInteractive(executable, plan.args, childEnv);
+      const launchEnv = isLoopbackUrl(endpoint.url) ? withLoopbackNoProxy(childEnv, endpoint.url) : childEnv;
+      return await runInteractive(executable, plan.args, launchEnv);
     } catch (error) {
       throw new CliError(t().launchStartFailed(agent.name, error instanceof Error ? error.message : String(error)));
     }

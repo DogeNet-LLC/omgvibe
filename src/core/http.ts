@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import type net from 'node:net';
+import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
@@ -62,6 +62,32 @@ const envValue = (env: NodeJS.ProcessEnv, name: string): string | undefined => {
   return value?.trim() || undefined;
 };
 
+export function isLoopbackHost(host: string): boolean {
+  const name = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return name === 'localhost' || name === '::1' || (name.startsWith('127.') && net.isIPv4(name));
+}
+
+export function isLoopbackUrl(url: string | URL): boolean {
+  try {
+    return isLoopbackHost(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function withLoopbackNoProxy(env: NodeJS.ProcessEnv, url?: string): NodeJS.ProcessEnv {
+  const entries = new Map<string, string>();
+  const hosts = [env.NO_PROXY, env.no_proxy, '127.0.0.1', 'localhost'];
+  if (url && isLoopbackUrl(url)) hosts.push(new URL(url).hostname);
+  for (const host of hosts) {
+    for (const item of host?.split(/[\s,]+/) ?? []) {
+      if (item && !entries.has(item.toLowerCase())) entries.set(item.toLowerCase(), item);
+    }
+  }
+  const bypass = [...entries.values()].join(',');
+  return { ...env, NO_PROXY: bypass, no_proxy: bypass };
+}
+
 /** `NO_PROXY` matching: `*`, exact hosts, `.suffix` / `suffix` domains, optional `:port`. */
 export function bypassesProxy(target: URL, noProxy: string | undefined): boolean {
   if (!noProxy) return false;
@@ -89,6 +115,7 @@ export function bypassesProxy(target: URL, noProxy: string | undefined): boolean
  * goes direct.
  */
 export function proxyFor(target: URL, env: NodeJS.ProcessEnv = process.env): URL | null {
+  if (isLoopbackHost(target.hostname)) return null;
   if (bypassesProxy(target, envValue(env, 'no_proxy'))) return null;
   const raw =
     (target.protocol === 'https:' ? envValue(env, 'https_proxy') : envValue(env, 'http_proxy')) ??
@@ -235,7 +262,7 @@ export function httpRequest(url: string | URL, options: HttpOptions = {}): Promi
         headers: { ...headers, Host: target.host, ...proxyAuthHeader(proxy) },
       }
     : {
-        host: target.hostname,
+        host: target.hostname.replace(/^\[|\]$/g, ''),
         port: target.port || (secure ? 443 : 80),
         path: `${target.pathname}${target.search}`,
         headers,

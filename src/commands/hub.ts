@@ -4,7 +4,7 @@ import { AGENTS, detectAll } from '../agents';
 import type { AgentDefinition } from '../agents/types';
 import { maskKey } from '../core/account';
 import { cmd, SHORT_COMMAND } from '../core/invocation';
-import { type Options, resolveEndpointFor, resolveKey, tryLoadCatalog } from '../core/session';
+import { type Options, type ResolvedEndpoint, resolveDefaultModel, resolveEndpointFor, resolveKey, tryLoadCatalog } from '../core/session';
 import { type Lang, loadConfig, rememberModel, updateConfig } from '../core/store';
 import { ask, bold, Cancelled, dim } from '../core/ui';
 import { VERSION } from '../core/version';
@@ -89,8 +89,9 @@ async function settings(options: Options, env: NodeJS.ProcessEnv): Promise<void>
 export async function hub(options: Options, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   clack.intro(`${bold('omgvibe')} ${VERSION}  ${dim(t().tagline)}`);
   const config = await loadConfig(env);
-  let key = resolveKey(options, config, env);
-  if (!key) key = await login(options, env, true);
+  const key = resolveKey(options, config, env);
+  let loginRoute: ResolvedEndpoint | undefined;
+  if (!key) loginRoute = (await login(options, env, true)).resolved;
   else clack.log.info(dim(t().hubSignedInAs(maskKey(key.key))));
 
   // The command to suggest for next time: the short one as soon as it exists.
@@ -124,40 +125,47 @@ export async function hub(options: Options, env: NodeJS.ProcessEnv = process.env
 
     if (action === 'exit') return 0;
 
+    // Only the first action can use the sign-in check. Subsequent actions may change settings.
+    const preflight = loginRoute;
+    loginRoute = undefined;
     if (action === 'launch') {
       let started: number | undefined;
       await step(async () => {
         const agent = await chooseAgent(env);
         const current = await loadConfig(env);
-        const { endpoint } = await resolveEndpointFor(options, current, env);
-        const catalog = await tryLoadCatalog(endpoint.url, env);
+        const resolved = preflight ?? await resolveEndpointFor(options, current, env);
+        const catalog = await tryLoadCatalog(resolved.endpoint, env);
         let model: string | undefined;
         if (catalog) {
-          const picked = await pickModel(agent, catalog, current, current.models?.[agent.id]);
+          const initial = resolveDefaultModel(agent, current, catalog)?.id;
+          const picked = await pickModel(agent, catalog, current, initial);
           model = picked?.id;
-          await updateConfig((latest) => {
-            if (picked) rememberModel(latest, agent.id, picked.id);
-            else if (latest.models) delete latest.models[agent.id];
-          }, env);
+          if (model !== initial) {
+            await updateConfig((latest) => {
+              if (picked) rememberModel(latest, agent.id, picked.id);
+              else if (latest.models) delete latest.models[agent.id];
+            }, env);
+          }
         }
         clack.outro(dim(t().hubTip(cmd(agent.id, program))));
-        started = await launch(agent, [], { ...options, model, pick: false }, env);
+        started = await launch(agent, [], { ...options, model, pick: false }, env, resolved);
       });
       if (started !== undefined) return started;
       continue;
     }
 
     await step(async () => {
-      if (action === 'setup') await setupCommand([], options, env);
+      if (action === 'setup') await setupCommand([], options, env, preflight);
       else if (action === 'reset') await resetCommand([], options, env);
-      else if (action === 'models') await modelsCommand([], options, env);
+      else if (action === 'models') await modelsCommand([], options, env, preflight);
       else if (action === 'settings') await settings(options, env);
       else if (action === 'shortcut') program = (await installShortcut(env)) ?? undefined;
       else if (action === 'status') {
-        await statusCommand(options, env);
+        const resolved = preflight ?? await resolveEndpointFor(options, await loadConfig(env), env);
+        await statusCommand(options, env, resolved);
         process.stdout.write('\n');
         // A failed check is reported on screen; it should not end the menu.
-        await doctorCommand(options, env).catch((error: unknown) => {
+        await doctorCommand(options, env, resolved).catch((error: unknown) => {
           if (error instanceof Cancelled) throw error;
         });
       }
